@@ -118,3 +118,13 @@
 - No se desplegaron Firestore Rules, Functions ni Vercel Production. La rama contiene el trabajo validado localmente; falta preparar/actualizar el PR, pasar sus checks y seguir el merge normal. Antes de Functions Production, confirmar las credenciales requeridas y el proyecto/destino productivo; esta verificación no tiene evidencia de que los secretos productivos estén listos.
 - Resultados de Production y sus comprobaciones de errores quedan pendientes hasta pasar esos gates. Mantener intactos los 93 campos de precio, las 13 fotografías y `briz-recovery-20261123`.
 
+
+## Cierre de publicación — 2026-11-29
+
+- PR #24 (`Completar observaciones BRIZ e integrar Tiempo Libre`) se fusionó normalmente a `main`: merge commit `6e751d485a0f98c95291985d009165d460255bd5`; head revisado `e55729890c09c4f049c32957f84a892ed9236402`.
+- Firebase Firestore Rules se publicó correctamente al proyecto configurado `briz-4ef3a`.
+- Functions publicadas correctamente en `us-central1`: actualización de `associateManualRentalCustomer`, `startFreeTimeRental` y `finishFreeTimeRental`, y creación de `updateFreeTimeDocumentCustody`. Solo se desplegaron estos handlers; los handlers que usan secretos de correo/Telegram no se actualizaron. No se leyó ni imprimió ningún valor secreto.
+- GitHub registra deployment Vercel con ambiente `Production`, estado `success` (“Deployment has completed”), para el merge SHA `6e751d4`. Deployment ID `8153489163`; URL `https://briz-nxq2t0h11-gfabrigtrf-7085s-projects.vercel.app`.
+- Comprobación de contenido no destructiva: GET directo al deployment redirigió a Vercel Authentication. La CLI local y la conexión Vercel MCP de esta sesión no tenían acceso al scope del equipo para autorizar el fetch autenticado. Por eso se confirma el resultado de despliegue registrado por GitHub, pero no se afirma que se haya hecho smoke test visual autenticado del sitio Production.
+- No se crearon datos, alquileres, clientes ni pagos de prueba en Production; las pruebas de negocio se hicieron en Emulator. No se alteraron precios/fotos ni se eliminó `briz-recovery-20261123`.
+- Los checks del PR fueron `Vercel: pass` (el preview fue omitido por “Canceled by Ignored Build Step”, según la política del proyecto para ramas distintas de `main`) y `Vercel Preview Comments: pass`. El deployment de Production de `main` terminó después con estado `success`.
