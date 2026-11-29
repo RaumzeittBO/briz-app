@@ -271,7 +271,7 @@ export default function ContactPage() {
                                             title: language === 'es' ? 'Dirección' : 'Location',
                                             color: 'brand-yellow',
                                             content: (
-                                                <a href={businessMapUrl(publicBusinessConfig.address)} target="_blank" rel="noopener noreferrer" className="text-[13px] sm:text-lg font-black text-brand-charcoal hover:text-brand-yellow transition-colors block leading-tight">
+                                                <a href={businessMapUrl(publicBusinessConfig.address, publicBusinessConfig.mapsUrl)} target="_blank" rel="noopener noreferrer" className="text-[13px] sm:text-lg font-black text-brand-charcoal hover:text-brand-yellow transition-colors block leading-tight">
                                                     {publicBusinessConfig.address}{' '}
                                                     <span className="text-brand-yellow text-[9px] sm:text-xs mt-2 sm:mt-0 sm:ml-2 font-black uppercase tracking-widest bg-brand-yellow/10 px-3 py-1 rounded-full inline-block">
                                                         {language === 'es' ? 'Ver Mapa' : 'View Map'}

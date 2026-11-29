@@ -13,7 +13,7 @@ export async function savePublicBusinessConfig(database: Firestore, actorUid: st
     const updatedAt = serverTimestamp();
     const auditFields = current.exists()
       ? changedFields
-      : ['businessName', 'phone', 'address', 'email', 'whatsapp', 'hours'];
+      : ['businessName', 'phone', 'address', 'email', 'whatsapp', 'mapsUrl', 'facebookUrl', 'instagramUrl', 'tiktokUrl', 'hours'];
     if (current.exists()) {
       const fields = Object.entries(updates).flatMap(([key, value]) => key === 'hours' && value && typeof value === 'object'
         ? Object.entries(value).map(([day, hours]) => [`hours.${day}`, hours])

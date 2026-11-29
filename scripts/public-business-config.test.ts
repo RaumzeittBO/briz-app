@@ -7,6 +7,7 @@ import {
   DEFAULT_PUBLIC_BUSINESS_CONFIG,
   formatBusinessHours,
   mergePublicBusinessConfig,
+  safeExternalUrl,
   validatePublicBusinessConfig,
 } from '../src/lib/businessConfig';
 
@@ -55,5 +56,29 @@ assert.match(validatePublicBusinessConfig({ ...merged, hours: { ...merged.hours,
 assert.match(validatePublicBusinessConfig({ ...merged, hours: { ...merged.hours, monday: { ...splitMonday, secondShift: { open: '11:00', close: '19:00' } } } }) || '', /Lunes.*reapertura/);
 assert.match(validatePublicBusinessConfig({ ...merged, hours: { ...merged.hours, monday: { ...splitMonday, secondShift: { open: '14:00', close: '12:00' } } } }) || '', /Lunes.*cierre final/);
 assert.match(validatePublicBusinessConfig({ ...merged, hours: { ...merged.hours, monday: { ...splitMonday, secondShift: { open: '', close: '19:00' } } } }) || '', /Lunes.*completa/);
+
+// Social links and Google Maps URL validation + compatibility
+assert.equal(merged.mapsUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.mapsUrl);
+assert.equal(merged.facebookUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.facebookUrl);
+assert.equal(merged.instagramUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.instagramUrl);
+assert.equal(merged.tiktokUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.tiktokUrl);
+assert.equal(
+  businessMapUrl('Calle 1, Cochabamba', 'https://maps.app.goo.gl/customBrizPin'),
+  'https://maps.app.goo.gl/customBrizPin',
+);
+assert.equal(
+  safeExternalUrl('javascript:alert(1)', DEFAULT_PUBLIC_BUSINESS_CONFIG.facebookUrl),
+  DEFAULT_PUBLIC_BUSINESS_CONFIG.facebookUrl,
+);
+assert.match(validatePublicBusinessConfig({ ...merged, mapsUrl: 'javascript:alert(1)' }) || '', /Google Maps/i);
+assert.match(validatePublicBusinessConfig({ ...merged, facebookUrl: 'facebook.com/briz' }) || '', /Facebook/i);
+assert.match(validatePublicBusinessConfig({ ...merged, instagramUrl: '' }) || '', /Instagram/i);
+assert.match(validatePublicBusinessConfig({ ...merged, tiktokUrl: 'ftp://tiktok.com/@briz' }) || '', /TikTok/i);
+
+const footerSource = await readFile(new URL('../src/components/layout/Footer.tsx', import.meta.url), 'utf8');
+assert.match(footerSource, /businessMapUrl\(publicBusinessConfig\.address,\s*publicBusinessConfig\.mapsUrl\)/);
+assert.match(footerSource, /safeExternalUrl\(publicBusinessConfig\.facebookUrl/);
+assert.match(footerSource, /safeExternalUrl\(publicBusinessConfig\.instagramUrl/);
+assert.match(footerSource, /safeExternalUrl\(publicBusinessConfig\.tiktokUrl/);
 
 console.log('Public business configuration tests passed.');

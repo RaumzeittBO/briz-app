@@ -1678,7 +1678,7 @@ export default function RentalCheckoutWizard({
                                     </div>
                                 </div>
                                 <a
-                                    href={businessMapUrl(publicBusinessConfig.address)}
+                                    href={businessMapUrl(publicBusinessConfig.address, publicBusinessConfig.mapsUrl)}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="inline-flex w-full items-center justify-center rounded-2xl bg-brand-yellow px-4 py-3 text-xs font-black uppercase tracking-widest text-brand-black hover:bg-brand-yellow-light"

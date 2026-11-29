@@ -160,12 +160,24 @@ try {
         assert.deepEqual(publiclyReadableSplitHours.data()?.hours, { ...DEFAULT_PUBLIC_BUSINESS_CONFIG.hours, ...splitHours });
         assert.equal(publiclyReadableSplitHours.data()?.hours.monday.open, '08:00');
         assert.deepEqual(publiclyReadableSplitHours.data()?.hours.wednesday, { closed: false, open: '08:00', close: '19:00' });
+        await assertSucceeds(savePublicBusinessConfig(admin.firestore(), 'root', {
+            mapsUrl: 'https://maps.app.goo.gl/brizExactPin123',
+            facebookUrl: 'https://www.facebook.com/Briz.Oficial',
+            instagramUrl: 'https://www.instagram.com/briz.oficial',
+            tiktokUrl: 'https://www.tiktok.com/@briz.oficial',
+        }));
+        const publiclyReadableLinks = await assertSucceeds(getDoc(doc(anonymous.firestore(), 'settings', 'public_business')));
+        assert.equal(publiclyReadableLinks.data()?.mapsUrl, 'https://maps.app.goo.gl/brizExactPin123');
+        assert.equal(publiclyReadableLinks.data()?.facebookUrl, 'https://www.facebook.com/Briz.Oficial');
+        assert.deepEqual(publiclyReadableLinks.data()?.hours, { ...DEFAULT_PUBLIC_BUSINESS_CONFIG.hours, ...splitHours });
+        assert.equal(publiclyReadableLinks.data()?.phone, '+59170000000');
         const businessAudit = await assertSucceeds(getDocs(collection(admin.firestore(), 'settings', 'public_business', 'audit')));
-        assert.equal(businessAudit.size, 2);
+        assert.equal(businessAudit.size, 3);
         assert.equal(businessAudit.docs.every(entry => entry.data().actorUid === 'root'), true);
         await assertFails(updateDoc(doc(anonymous.firestore(), 'settings', 'public_business'), { 'hours.monday.secondShift.close': '20:00' }));
         await assertFails(updateDoc(doc(anonymous.firestore(), 'settings', 'public_business'), { phone: '+59170000001' }));
         await assertFails(updateDoc(doc(manager.firestore(), 'settings', 'public_business'), { phone: '+59170000001' }));
+        await assertFails(updateDoc(doc(manager.firestore(), 'settings', 'public_business'), { mapsUrl: 'https://maps.app.goo.gl/blocked' }));
         await assertFails(updateDoc(publicBusiness, { telegramToken: 'must-not-be-public' }));
         const audit = doc(admin.firestore(), 'settings', 'public_business', 'audit', 'entry-1');
         await assertSucceeds(setDoc(audit, { actorUid: 'root', changedFields: ['phone'], createdAt: Timestamp.now() }));

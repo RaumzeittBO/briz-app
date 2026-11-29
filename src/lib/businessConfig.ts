@@ -20,6 +20,10 @@ export interface PublicBusinessConfig {
   address: string;
   email: string;
   whatsapp: string;
+  mapsUrl: string;
+  facebookUrl: string;
+  instagramUrl: string;
+  tiktokUrl: string;
   hours: BusinessHours;
   updatedAt?: unknown;
 }
@@ -36,6 +40,10 @@ export const DEFAULT_PUBLIC_BUSINESS_CONFIG: PublicBusinessConfig = {
   address: 'Av. Rodriguez Morales (Zona el pueblito)',
   email: 'brizbolivia@gmail.com',
   whatsapp: '+591 77860277',
+  mapsUrl: 'https://maps.app.goo.gl/tgqw7ZK51Y68Q7L7A?g_st=iwb',
+  facebookUrl: 'https://www.facebook.com/Briz.Bolivia',
+  instagramUrl: 'https://www.instagram.com/briz.bolivia',
+  tiktokUrl: 'https://www.tiktok.com/@briz.bolivia',
   hours: {
     monday: { closed: false, open: '08:00', close: '19:00' },
     tuesday: { closed: false, open: '08:00', close: '19:00' },
@@ -66,7 +74,28 @@ export function businessWhatsAppUrl(value: string, message?: string): string {
   return message ? `${base}?text=${encodeURIComponent(message)}` : base;
 }
 
-export function businessMapUrl(address: string): string {
+export function isValidPublicHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function safeExternalUrl(value: string | undefined, fallback: string): string {
+  if (typeof value === 'string' && isValidPublicHttpUrl(value)) {
+    return value.trim();
+  }
+  return fallback;
+}
+
+export function businessMapUrl(address: string, mapsUrl?: string): string {
+  if (typeof mapsUrl === 'string' && isValidPublicHttpUrl(mapsUrl)) {
+    return mapsUrl.trim();
+  }
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 }
 
@@ -82,6 +111,10 @@ export function validatePublicBusinessConfig(config: PublicBusinessConfig): stri
   if (!config.address.trim()) return 'La dirección es obligatoria.';
   if (!/^\S+@\S+\.\S+$/.test(config.email.trim())) return 'Ingresa un correo de contacto válido.';
   if (normalizeBusinessPhone(config.whatsapp).length < 7) return 'Ingresa un número de WhatsApp válido.';
+  if (!isValidPublicHttpUrl(config.mapsUrl)) return 'Ingresa una URL válida de Google Maps (http:// o https://).';
+  if (!isValidPublicHttpUrl(config.facebookUrl)) return 'Ingresa una URL válida de Facebook (http:// o https://).';
+  if (!isValidPublicHttpUrl(config.instagramUrl)) return 'Ingresa una URL válida de Instagram (http:// o https://).';
+  if (!isValidPublicHttpUrl(config.tiktokUrl)) return 'Ingresa una URL válida de TikTok (http:// o https://).';
   for (const [index, key] of BUSINESS_DAY_KEYS.entries()) {
     const day = config.hours[key];
     const dayLabel = BUSINESS_DAY_LABELS.es[index];
@@ -119,6 +152,10 @@ export function createInitialPublicBusinessConfig(
       address: updates.address ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.address,
       email: updates.email ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.email,
       whatsapp: updates.whatsapp ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.whatsapp,
+      mapsUrl: updates.mapsUrl ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.mapsUrl,
+      facebookUrl: updates.facebookUrl ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.facebookUrl,
+      instagramUrl: updates.instagramUrl ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.instagramUrl,
+      tiktokUrl: updates.tiktokUrl ?? DEFAULT_PUBLIC_BUSINESS_CONFIG.tiktokUrl,
       hours: { ...DEFAULT_PUBLIC_BUSINESS_CONFIG.hours, ...updates.hours },
     }),
     updatedAt,
