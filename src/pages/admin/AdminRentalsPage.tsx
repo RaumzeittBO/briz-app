@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useStore } from '@/context/StoreContext';
+import { useAuth } from '@/context/AuthContext';
 import { FileUploader } from '@/components/ui/file-uploader';
 import type { ComboComponent, ComboProduct, InventoryItem, Rental } from '@/context/StoreContext';
 import { toBoliviaDateString } from '@/lib/dateUtils';
@@ -36,7 +37,7 @@ import {
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { generateAdminReplyWhatsAppLink } from '@/lib/whatsapp';
-import { associateManualRentalCustomer, runAdminRentalAction, updateRentalGroup } from '@/lib/backend';
+import { associateManualRentalCustomer, finishFreeTimeRental, recordRentalPaymentMovement as recordFreeTimePayment, runAdminRentalAction, startFreeTimeRental, updateFreeTimeDocumentCustody, updateRentalGroup } from '@/lib/backend';
 import { isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { getAccessoryAddonUnitPrice } from '@/lib/rentalPricing';
 import { getAvailableStockForInterval, getComboAvailabilityDiagnostics, type ComboAvailabilityReport } from '@/lib/rentalAvailability';
@@ -107,6 +108,7 @@ export interface GroupedRental {
   damagedOnReturn?: boolean;
   returnConditionNotes?: string;
   lateFee?: number;
+  freeTimeMode?: boolean;
   items: Rental[];
   total: number;
 }
@@ -183,6 +185,7 @@ const getGroupedRentals = (rentalsList: Rental[]): GroupedRental[] => {
         damagedOnReturn: r.damagedOnReturn,
         returnConditionNotes: r.returnConditionNotes,
         lateFee: r.lateFee,
+        freeTimeMode: r.freeTimeMode === true,
         items: [],
         total: 0
       };
@@ -232,6 +235,7 @@ const getReturnDateTime = (dateStr: string, pickupTimeStr: string, durationStr: 
 };
 
 const isPastDue = (group: GroupedRental): boolean => {
+  if (group.freeTimeMode && group.status !== 'returned') return false;
   const firstItem = group.items[0];
   if (!firstItem) return false;
   const isActive =
@@ -291,7 +295,21 @@ function ReservationAge({ createdAt }: { createdAt?: string }) {
   );
 }
 
+function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - (Number(startedAtMs) || now)) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  return <span className="font-mono tabular-nums">{String(hours).padStart(2, '0')}:{String(minutes).padStart(2, '0')}:{String(rest).padStart(2, '0')}</span>;
+}
+
 export default function AdminRentalsPage() {
+  const { adminProfile } = useAuth();
   const { 
     rentals, 
     inventory,
@@ -325,6 +343,8 @@ export default function AdminRentalsPage() {
   const [returnPaymentMethod, setReturnPaymentMethod] = useState<'Efectivo' | 'QR' | 'Transferencia'>('Efectivo');
   const [returnPaymentAmount, setReturnPaymentAmount] = useState('');
   const [paymentModalGroup, setPaymentModalGroup] = useState<GroupedRental | null>(null);
+  const [freeTimeReceiptGroup, setFreeTimeReceiptGroup] = useState<GroupedRental | null>(null);
+  const [custodySaving, setCustodySaving] = useState(false);
   const [paymentType, setPaymentType] = useState<'receipt' | 'refund' | 'correction'>('receipt');
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'Efectivo' | 'QR' | 'Transferencia'>('Efectivo');
@@ -348,8 +368,11 @@ export default function AdminRentalsPage() {
   const [linkCustomerError, setLinkCustomerError] = useState('');
   const [newRentalStep, setNewRentalStep] = useState(1);
   const [newRentalFlow, setNewRentalFlow] = useState<'immediate' | 'future'>('immediate');
-  const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('fisico');
+  const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('pendiente');
   const [newRentalDocumentCustody, setNewRentalDocumentCustody] = useState('');
+  const [newRentalQuickPhone, setNewRentalQuickPhone] = useState('');
+  const [newRentalQuickName, setNewRentalQuickName] = useState('');
+  const [newRentalStore, setNewRentalStore] = useState('');
   const [newRentalCart, setNewRentalCart] = useState<any[]>([]);
   const [newRentalForm, setNewRentalForm] = useState({
       date: toBoliviaDateString(),
@@ -540,7 +563,7 @@ export default function AdminRentalsPage() {
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
     setReturnExtraHoursFee(0);
     setReturnDamageFee(0);
-    setReturnPhysicalDocReturned(true);
+    setReturnPhysicalDocReturned(!group.freeTimeMode);
 
     const totalPaid = group.items.reduce((sum, item) => sum + (item.amountPaid || (item.paymentStatus === 'paid' ? item.total : 0)), 0);
     const pendingBalance = Math.max(0, group.total - totalPaid);
@@ -574,6 +597,49 @@ export default function AdminRentalsPage() {
       conditionNotesParts.push(returnNotes.trim());
     }
     const finalConditionNotes = conditionNotesParts.join(' | ');
+
+    if (group.freeTimeMode) {
+      const row = group.items[0];
+      const storageKey = `briz_free_time_finish_${row.id}`;
+      const fingerprint = JSON.stringify({ sessionId: row.id, damaged: returnDamagedUnits > 0, conditionNotes: finalConditionNotes, documentReturned: returnPhysicalDocReturned });
+      let attempt: { fingerprint: string; key: string } | null = null;
+      try { attempt = JSON.parse(sessionStorage.getItem(storageKey) || 'null') as { fingerprint: string; key: string } | null; } catch { /* create a fresh idempotent request */ }
+      if (!attempt || attempt.fingerprint !== fingerprint) {
+        attempt = { fingerprint, key: `ft_${crypto.randomUUID().replaceAll('-', '')}` };
+        sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+      }
+      try {
+        const resultRef: { value?: Awaited<ReturnType<typeof finishFreeTimeRental>> } = {};
+        const completed = await runExclusiveAction(group.id, 'return', async () => {
+          resultRef.value = await finishFreeTimeRental({
+            sessionId: row.id,
+            idempotencyKey: attempt!.key,
+            damaged: returnDamagedUnits > 0,
+            conditionNotes: finalConditionNotes || undefined,
+            documentReturned: returnPhysicalDocReturned,
+          });
+        });
+        const result = resultRef.value;
+        if (!completed || !result) return false;
+        sessionStorage.removeItem(storageKey);
+        const settledGroup: GroupedRental = {
+          ...group,
+          total: Number(result.total) || 0,
+          status: 'returned',
+          items: group.items.map(item => ({ ...item, status: 'returned', total: Number(result.total) || 0, freeTimePricing: result.pricing })),
+        };
+        setReturnModalGroup(null);
+        alert(`Devolución registrada por el servidor. Tiempo real: ${Math.floor(result.elapsedMilliseconds / 60_000)} min. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
+        if ((Number(result.total) || 0) > 0) {
+          openPaymentDialog(settledGroup);
+          setPaymentAmount(String(Number(result.total).toFixed(2)));
+        } else setFreeTimeReceiptGroup(settledGroup);
+        return true;
+      } catch (error) {
+        alert(`Error al finalizar Tiempo Libre: ${error instanceof Error ? error.message : 'Puedes reintentar sin duplicar la devolución.'}`);
+        return false;
+      }
+    }
 
     try {
       const completed = await runExclusiveAction(group.id, 'return', async () => {
@@ -638,16 +704,27 @@ export default function AdminRentalsPage() {
     const group = paymentModalGroup;
     try {
       const completed = await runExclusiveAction(group.id, 'payment', async () => {
-        await recordRentalPaymentMovement({
+        const paymentInput = {
           rentalIds: group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
           actualAt: new Date().toISOString(), idempotencyKey: paymentIdempotencyKeyRef.current,
           ...(paymentReference ? { referenceMovementId: paymentReference } : {}), ...(paymentReason.trim() ? { reason: paymentReason.trim() } : {}),
           ...(paymentType === 'receipt' && paymentMethod !== 'Efectivo' ? { confirmedReceived: paymentConfirmed } : {}),
           ...(paymentType !== 'receipt' ? { confirmed: paymentConfirmed } : {}),
-        });
+        };
+        if (group.freeTimeMode) await recordFreeTimePayment(paymentInput);
+        else await recordRentalPaymentMovement(paymentInput);
       });
       if (!completed) return;
       setPaymentModalGroup(null);
+      if (group.freeTimeMode && paymentType === 'receipt') {
+        const paidAfter = Math.round(((Number(group.items[0]?.amountPaid) || 0) + Number(paymentAmount)) * 100) / 100;
+        const excessPending = (group.items[0]?.freeTimePricing?.status === 'excess_review');
+        setFreeTimeReceiptGroup({
+          ...group,
+          items: group.items.map(item => ({ ...item, amountPaid: paidAfter, paymentStatus: !excessPending && paidAfter >= group.total ? 'paid' : 'unpaid' })),
+          paymentStatus: !excessPending && paidAfter >= group.total ? 'paid' : 'unpaid',
+        });
+      }
     } catch (error) {
       alert(`Error al registrar el movimiento: ${error instanceof Error ? error.message : 'Intenta nuevamente.'}`);
     }
@@ -759,6 +836,7 @@ export default function AdminRentalsPage() {
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   const getCartLineUnitPrice = (cartItem: typeof newRentalCart[number]): number | null => {
+    if (newRentalForm.duration === 'Tiempo Libre') return 0;
     if (cartItem.product.itemType === 'accessory') {
       const hasBaseRental = newRentalCart.some(item => item.product.itemType !== 'accessory');
       if (!hasBaseRental) return calculatePrice('single', cartItem.product.id, newRentalForm.duration, 1);
@@ -787,8 +865,9 @@ export default function AdminRentalsPage() {
   const wizardBikesAndCombos = useMemo(() => {
     const bList = inventory.filter(i => i.active && (i.itemType === 'bike'
       ? i.availableForRental
-      : isEligibleRentalAddon(i, combos)));
-    const cList = combos.filter(c => c.active && c.availableForRental);
+      : newRentalForm.duration !== 'Tiempo Libre' && isEligibleRentalAddon(i, combos))
+      && (newRentalForm.duration !== 'Tiempo Libre' || (i.store === undefined || i.store === 'all' || i.store === newRentalStore)));
+    const cList = newRentalForm.duration === 'Tiempo Libre' ? [] : combos.filter(c => c.active && c.availableForRental);
     const categoryOrder = new Map(bikeCategories.map((category, index) => [category, index]));
     const combined: Array<(InventoryItem & { type: 'single' }) | (ComboProduct & { type: 'combo' })> = [
       ...bList.map(b => ({ ...b, type: 'single' as const })),
@@ -813,14 +892,16 @@ export default function AdminRentalsPage() {
       const matchesCat = wizardCategory === 'all' || item.category === wizardCategory;
       return matchesSearch && matchesCat;
     });
-  }, [inventory, combos, wizardSearch, wizardCategory, bikeCategories]);
+  }, [inventory, combos, wizardSearch, wizardCategory, bikeCategories, newRentalForm.duration, newRentalStore]);
 
   const wizardAvailability = useMemo(() => {
     const stockByItemAndSize = new Map<string, number>();
     for (const item of inventory) {
       const sizes = item.hasWheelSizes ? item.wheelSizes || [] : [{ size: '' }];
       for (const wheel of sizes) {
-        stockByItemAndSize.set(`${item.id}::${wheel.size}`, getAvailableStockForInterval({
+        stockByItemAndSize.set(`${item.id}::${wheel.size}`, newRentalForm.duration === 'Tiempo Libre'
+          ? Math.max(0, Number(item.hasWheelSizes ? ('stock' in wheel ? wheel.stock : 0) : item.stock) || 0)
+          : getAvailableStockForInterval({
           inventory, combos, rentals, itemId: item.id, wheelSize: wheel.size || undefined,
           date: newRentalForm.date, pickupTime: newRentalForm.pickupTime, duration: newRentalForm.duration,
           includePendingReservations: true,
@@ -853,6 +934,10 @@ export default function AdminRentalsPage() {
   }, [customers, newRentalCustomerSearchQuery]);
 
   const addToCart = (product: any, isCombo = false) => {
+    if (newRentalForm.duration === 'Tiempo Libre') {
+      if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre se inicia con una bicicleta individual.'); return; }
+      if (newRentalCart.length > 0) { alert('Tiempo Libre permite una bicicleta por sesión.'); return; }
+    }
     let size = '';
     if (!isCombo && product.hasWheelSizes && product.wheelSizes) {
       size = selectedSizes[product.id] || product.wheelSizes.find((w: any) => w.stock > 0)?.size || '';
@@ -903,7 +988,10 @@ export default function AdminRentalsPage() {
 
   const handleWizardSubmit = async () => {
     if (manualCreateLockRef.current) return;
-    const customerMode = newRentalFlow === 'immediate' ? 'pending' : newRentalCustomerMode;
+    const isFreeTime = newRentalForm.duration === 'Tiempo Libre';
+    const customerMode = isFreeTime
+      ? (newRentalSelectedCustomerId ? 'existing' : 'pending')
+      : newRentalFlow === 'immediate' ? 'pending' : newRentalCustomerMode;
     let finalCustomer: any = null;
     if (customerMode === 'existing') {
       finalCustomer = customers.find(c => c.id === newRentalSelectedCustomerId);
@@ -921,6 +1009,63 @@ export default function AdminRentalsPage() {
       };
     }
     if (newRentalCart.length === 0) { alert('El carrito del alquiler está vacío.'); return; }
+
+    if (isFreeTime) {
+      const item = newRentalCart[0];
+      if (newRentalFlow !== 'immediate' || newRentalCart.length !== 1 || newRentalCart[0].quantity !== 1
+          || item.product.itemType !== 'bike' || item.product.components !== undefined) {
+        alert('Tiempo Libre requiere una sola bicicleta individual y una entrega inmediata.'); return;
+      }
+      const customerPhone = newRentalQuickPhone.trim();
+      const phoneDigits = customerPhone.replace(/\D/g, '');
+      if (!newRentalSelectedCustomerId && (phoneDigits.length < 7 || phoneDigits.length > 15)) {
+        alert('Ingresa un teléfono válido de 7 a 15 dígitos o selecciona un cliente existente.'); return;
+      }
+      if (!newRentalSelectedCustomerId && customers.some(customer => customer.phone.replace(/\D/g, '') === phoneDigits)) {
+        alert('Ya existe un cliente con ese teléfono. Selecciónalo en la búsqueda para evitar duplicados.'); return;
+      }
+      const selectedCustomer = newRentalSelectedCustomerId ? customers.find(customer => customer.id === newRentalSelectedCustomerId) : undefined;
+      if (newRentalDocumentType === 'digital' && !selectedCustomer) {
+        alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
+      }
+      const store = newRentalStore || (adminProfile?.store && adminProfile.store !== 'all' ? adminProfile.store : String(item.product.store || 'Cochabamba'));
+      if (item.product.store && item.product.store !== 'all' && item.product.store !== store) {
+        alert('La sucursal seleccionada no coincide con la sucursal de esta bicicleta.'); return;
+      }
+      const draft = {
+        itemId: item.product.id,
+        store,
+        ...(item.selectedWheelSize ? { wheelSize: item.selectedWheelSize } : {}),
+        ...(selectedCustomer ? { customerId: selectedCustomer.id } : {}),
+        ...(!selectedCustomer ? { quickPhone: customerPhone } : {}),
+        ...(!selectedCustomer && newRentalQuickName.trim() ? { customerName: newRentalQuickName.trim() } : {}),
+        documentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' as const : newRentalDocumentType === 'digital' ? 'digital' as const : 'pending' as const,
+        ...(newRentalDocumentCustody.trim() ? { documentCustodyNote: newRentalDocumentCustody.trim() } : {}),
+      };
+      manualCreateLockRef.current = true;
+      setCreatingManualRental(true);
+      try {
+        const fingerprint = JSON.stringify(draft);
+        const key = 'briz_free_time_start_pending';
+        const saved = JSON.parse(sessionStorage.getItem(key) || 'null') as { fingerprint?: string; key?: string } | null;
+        const idempotencyKey = saved?.fingerprint === fingerprint && saved.key ? saved.key : `ft_${crypto.randomUUID().replaceAll('-', '')}`;
+        sessionStorage.setItem(key, JSON.stringify({ fingerprint, key: idempotencyKey }));
+        const result = await startFreeTimeRental({ ...draft, idempotencyKey });
+        sessionStorage.removeItem(key);
+        setNewRentalModalOpen(false);
+        if (!selectedCustomer) {
+          setPendingCustomerLinkCode(result.reservationCode);
+          setLinkCustomerMode('existing'); setLinkCustomerId(''); setLinkCustomerQuery('');
+          setLinkCustomerData({ name: '', phone: customerPhone, ci: '', email: '' }); setLinkCustomerError('');
+        } else alert(`Bicicleta entregada en Tiempo Libre. Código: ${result.reservationCode}`);
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'No se pudo iniciar Tiempo Libre. Reintenta sin cambiar los datos para conservar la operación idempotente.');
+      } finally {
+        manualCreateLockRef.current = false;
+        setCreatingManualRental(false);
+      }
+      return;
+    }
 
     const rentalCartItems = newRentalCart.filter(item => item.product.itemType !== 'accessory');
     const accessoryCartItems = newRentalCart.filter(item => item.product.itemType === 'accessory');
@@ -1045,16 +1190,23 @@ export default function AdminRentalsPage() {
   const renderStep1 = () => {
     const cartCount = newRentalCart.reduce((sum, item) => sum + item.quantity, 0);
     const cartTotal = getCartTotal();
+    const freeTimeStores = [...new Set(inventory.filter(item => item.itemType === 'bike' && item.active && item.availableForRental)
+      .map(item => item.store && item.store !== 'all' ? item.store : 'Cochabamba'))].sort();
     return (
       <div className={`grid min-h-0 grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4 font-sans text-white ${newRentalFlow === 'immediate' ? 'h-full' : 'h-full'}`}>
         {newRentalFlow === 'immediate' && (
           <button type="button" onClick={() => setMobileCartOpen(open => !open)} aria-expanded={mobileCartOpen} className="lg:hidden col-span-full flex items-center justify-between rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 text-left">
             <span className="text-xs font-black uppercase text-emerald-100">{mobileCartOpen ? 'Volver al catálogo' : `Resumen · ${cartCount} producto(s)`}</span>
-            <span className="text-sm font-black text-brand-yellow">{cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
+            <span className="text-sm font-black text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
           </button>
         )}
         {/* Left Side: Product selection grid */}
         <div className={`lg:col-span-2 flex min-h-0 flex-col space-y-3 overflow-hidden ${newRentalFlow === 'immediate' && mobileCartOpen ? 'hidden lg:flex' : 'flex'}`}>
+          {newRentalForm.duration === 'Tiempo Libre' && <label className="block space-y-1 text-[10px] font-black uppercase text-white/60">Sucursal
+            <select aria-label="Sucursal de Tiempo Libre" value={newRentalStore} onChange={event => setNewRentalStore(event.target.value)} disabled={!!adminProfile?.store && adminProfile.store !== 'all'} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs font-bold text-white">
+              {freeTimeStores.map(store => <option key={store} value={store} className="bg-brand-charcoal text-white">{store}</option>)}
+            </select>
+          </label>}
           <div className="flex gap-2 shrink-0">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/30" />
@@ -1169,7 +1321,7 @@ export default function AdminRentalsPage() {
                         <p>Solo: Bs. {calculatePrice('single', item.id, newRentalForm.duration, 1)}</p>
                         <p className="text-white/60">Como adicional: {getAccessoryAddonUnitPrice(item, newRentalForm.duration) === null ? 'tarifa pendiente' : `Bs. ${getAccessoryAddonUnitPrice(item, newRentalForm.duration)}`}</p>
                       </div>
-                    ) : stock > 0 ? <p className="text-right text-[10px] font-bold text-brand-yellow">Desde Bs. {calculatePrice(isCombo ? 'combo' : 'single', item.id, newRentalForm.duration, 1)}</p> : null}
+                    ) : stock > 0 ? <p className="text-right text-[10px] font-bold text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Tarifa liquidada al devolver' : `Desde Bs. ${calculatePrice(isCombo ? 'combo' : 'single', item.id, newRentalForm.duration, 1)}`}</p> : null}
 
                     {itemWheelSizes.length > 0 && (
                       <div className="space-y-1">
@@ -1222,7 +1374,7 @@ export default function AdminRentalsPage() {
 
                     <Button
                       type="button"
-                      disabled={stock === 0}
+                      disabled={stock === 0 || (newRentalForm.duration === 'Tiempo Libre' && (isCombo || item.itemType !== 'bike' || newRentalCart.length > 0))}
                       onClick={() => addToCart(item, isCombo)}
                       className="w-full h-9 bg-brand-yellow hover:bg-brand-yellow-light text-brand-black text-xs font-black uppercase rounded-xl cursor-pointer"
                     >
@@ -1317,7 +1469,7 @@ export default function AdminRentalsPage() {
                           </button>
                         </div>
                         <span className="text-right text-xs font-black text-brand-yellow">
-                          {price === null ? 'Tarifa pendiente' : `Bs. ${price * item.quantity}`}
+                          {newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : price === null ? 'Tarifa pendiente' : `Bs. ${price * item.quantity}`}
                         </span>
                       </div>
                     </div>
@@ -1334,17 +1486,17 @@ export default function AdminRentalsPage() {
                       <p className="text-[10px] font-black uppercase text-emerald-300">Atención inmediata</p>
                       <p className="text-[10px] text-white/50">Hoy · {newRentalForm.date}</p>
                     </div>
-                    <label className="space-y-1 text-[9px] font-bold uppercase text-white/50">
+                    {newRentalForm.duration !== 'Tiempo Libre' && <label className="space-y-1 text-[9px] font-bold uppercase text-white/50">
                       Hora
                       <input aria-label="Hora de retiro" type="time" value={newRentalForm.pickupTime} onChange={e => setNewRentalForm(prev => ({ ...prev, pickupTime: e.target.value }))} className="block h-9 rounded-lg border border-white/10 bg-black/35 px-2 text-xs font-bold text-white outline-none focus:border-brand-yellow" />
-                    </label>
+                    </label>}
                   </div>
                   <label className="block space-y-1 text-[9px] font-bold uppercase text-white/50">
                     Duración
                     <select aria-label="Duración de alquiler" value={newRentalForm.duration} onChange={e => setNewRentalForm(prev => ({ ...prev, duration: e.target.value }))} className="h-9 w-full rounded-lg border border-white/10 bg-black/35 px-2 text-xs font-bold text-white outline-none focus:border-brand-yellow">
                       {(newRentalCart.length > 0 && newRentalCart.every(item => item.product.itemType === 'accessory')
                         ? ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas']
-                        : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes']
+                        : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes', ...(newRentalFlow === 'immediate' ? ['Tiempo Libre'] : [])]
                       ).map(duration => <option key={duration} value={duration} className="bg-brand-charcoal text-white">{duration}</option>)}
                     </select>
                   </label>
@@ -1370,7 +1522,7 @@ export default function AdminRentalsPage() {
               )}
               <div className="flex justify-between items-center text-sm font-black">
                 <span>Total Estimado:</span>
-                <span className="text-brand-yellow">{cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
+                <span className="text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -1401,7 +1553,7 @@ export default function AdminRentalsPage() {
     const isOnlyAccessories = newRentalCart.length > 0 && newRentalCart.every(item => item.product.itemType === 'accessory');
     const availableDurations = isOnlyAccessories
       ? ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas']
-      : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes'];
+      : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes', ...(newRentalFlow === 'immediate' ? ['Tiempo Libre'] : [])];
 
     return (
       <div className="space-y-4 font-sans text-white max-w-xl mx-auto py-4">
@@ -1435,7 +1587,7 @@ export default function AdminRentalsPage() {
           Detalles de Tiempos, Pago y Servicios
         </h3>
 
-        <div className="grid grid-cols-2 gap-4">
+        {newRentalForm.duration === 'Tiempo Libre' ? <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">La hora de salida la registra el servidor al confirmar la entrega. La devolución se realiza desde Alquileres activos.</p> : <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1">
             <label className="text-[10px] text-white/40 font-bold uppercase">Fecha de Inicio</label>
             <input
@@ -1454,7 +1606,7 @@ export default function AdminRentalsPage() {
               className="w-full bg-black/35 border border-white/10 rounded-xl px-3 h-10 text-xs font-bold text-white focus:border-brand-yellow outline-none"
             />
           </div>
-        </div>
+        </div>}
 
         <div className="space-y-1">
           <div className="flex justify-between items-center">
@@ -1476,7 +1628,27 @@ export default function AdminRentalsPage() {
           </select>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 pt-2">
+        {newRentalForm.duration === 'Tiempo Libre' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
+          <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">El teléfono queda asociado a esta sesión privada. Completa la ficha cuando tengas tiempo.</p></div>
+          <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+          {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
+            const customer = customers.find(candidate => candidate.id === event.target.value);
+            setNewRentalSelectedCustomerId(event.target.value || null);
+            if (customer) { setNewRentalQuickPhone(customer.phone); setNewRentalQuickName(customer.name); }
+          }} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs text-white">
+            <option value="">Sin ficha / registrar después</option>
+            {filteredCustomersForWizard.slice(0, 30).map(customer => <option key={customer.id} value={customer.id} className="bg-brand-charcoal">{customer.name} · {customer.phone}</option>)}
+          </select>}
+          {!newRentalSelectedCustomerId && <div className="grid gap-2 sm:grid-cols-2">
+            <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+            <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+          </div>}
+          <label className="block text-[10px] font-bold uppercase text-white/60">Referencia de custodia (no escribas el número de documento)
+            <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
+          </label>
+        </section>}
+
+        {newRentalForm.duration !== 'Tiempo Libre' && <div className="grid grid-cols-2 gap-3 pt-2">
           <label className="flex items-center gap-2 rounded-xl bg-black/25 p-3 text-xs font-bold text-white/70 cursor-pointer select-none border border-white/5 hover:border-white/10">
             <input
               type="checkbox"
@@ -1495,7 +1667,7 @@ export default function AdminRentalsPage() {
             />
             Recojo de retorno
           </label>
-        </div>
+        </div>}
 
         {(newRentalForm.deliveryService || newRentalForm.pickupService) && (
           <div className="space-y-1">
@@ -1509,7 +1681,7 @@ export default function AdminRentalsPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-3 gap-3 pt-2">
+        {newRentalForm.duration !== 'Tiempo Libre' && <div className="grid grid-cols-3 gap-3 pt-2">
           <div className="space-y-1">
             <label className="text-[10px] text-white/40 font-bold uppercase">Método de Pago</label>
             <select
@@ -1544,7 +1716,7 @@ export default function AdminRentalsPage() {
               <option value="pending" className="bg-brand-charcoal text-white">Pendiente</option>
             </select>
           </div>
-        </div>
+        </div>}
 
         <div className="space-y-1">
           <label className="text-[10px] text-white/40 font-bold uppercase">Notas u Observaciones</label>
@@ -1947,7 +2119,7 @@ export default function AdminRentalsPage() {
           Resumen de Confirmación
         </h3>
 
-        {newRentalFlow === 'immediate' && (
+        {newRentalFlow === 'immediate' && newRentalForm.duration !== 'Tiempo Libre' && (
           <div className="bg-emerald-500/5 border border-emerald-400/20 rounded-2xl p-4 space-y-3">
             <h4 className="text-xs font-black uppercase tracking-wider text-emerald-200">Pago de este alquiler</h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1984,6 +2156,27 @@ export default function AdminRentalsPage() {
             </p>
           </div>
         )}
+        {newRentalFlow === 'immediate' && newRentalForm.duration === 'Tiempo Libre' && <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">No se registra un cobro al entregar. El servidor calculará la liquidación en la devolución y allí eliges Efectivo, QR o Transferencia.</p>}
+
+        {newRentalForm.duration === 'Tiempo Libre' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
+          <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono o busca una ficha existente. El resto de los datos se puede completar después.</p></div>
+          <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+          {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
+            const customer = customers.find(candidate => candidate.id === event.target.value);
+            setNewRentalSelectedCustomerId(event.target.value || null);
+            if (customer) { setNewRentalQuickPhone(customer.phone); setNewRentalQuickName(customer.name); }
+          }} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs text-white">
+            <option value="">Sin ficha / registrar después</option>
+            {filteredCustomersForWizard.slice(0, 30).map(customer => <option key={customer.id} value={customer.id} className="bg-brand-charcoal">{customer.name} · {customer.phone}</option>)}
+          </select>}
+          {!newRentalSelectedCustomerId && <div className="grid gap-2 sm:grid-cols-2">
+            <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+            <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+          </div>}
+          <label className="block text-[10px] font-bold uppercase text-white/60">Referencia de custodia (no escribas el número de documento)
+            <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
+          </label>
+        </section>}
 
         <div className="bg-black/25 border border-white/5 rounded-2xl p-4 space-y-3">
           <h4 className="text-xs font-black uppercase tracking-wider text-white/50 border-b border-white/5 pb-1">
@@ -2010,11 +2203,10 @@ export default function AdminRentalsPage() {
                 <span className="text-brand-yellow font-bold">📅 Reserva Administrativa Futura (Sin entrega inmediata)</span>
               )}
             </p>
-            <p><strong>Fecha:</strong> {newRentalForm.date}</p>
-            <p><strong>Hora:</strong> {newRentalForm.pickupTime}</p>
+            {newRentalForm.duration === 'Tiempo Libre' ? <p className="col-span-2"><strong>Salida:</strong> se registrará con la hora del servidor al confirmar la entrega.</p> : <><p><strong>Fecha:</strong> {newRentalForm.date}</p><p><strong>Hora:</strong> {newRentalForm.pickupTime}</p></>}
             <p><strong>Duración:</strong> {newRentalForm.duration}</p>
-            <p><strong>Método de pago:</strong> {newRentalForm.paymentMethod === 'qr' ? 'QR' : newRentalForm.paymentMethod === 'transferencia' ? 'Transferencia' : 'Efectivo'}</p>
-            <p><strong>Estado de pago:</strong> {newRentalForm.paymentStatus === 'paid' ? 'PAGO RECIBIDO' : 'PENDIENTE DE COBRO'}</p>
+            <p><strong>Método de pago:</strong> {newRentalForm.duration === 'Tiempo Libre' ? 'Se elige al liquidar' : newRentalForm.paymentMethod === 'qr' ? 'QR' : newRentalForm.paymentMethod === 'transferencia' ? 'Transferencia' : 'Efectivo'}</p>
+            <p><strong>Estado de pago:</strong> {newRentalForm.duration === 'Tiempo Libre' ? 'Sin cobro al entregar' : newRentalForm.paymentStatus === 'paid' ? 'PAGO RECIBIDO' : 'PENDIENTE DE COBRO'}</p>
             <p><strong>Estado operativo:</strong> {newRentalForm.status === 'confirmed' ? 'CONFIRMADO' : 'PENDIENTE'}</p>
             <p className="col-span-2">
               <strong>Custodia de Documento:</strong>{' '}
@@ -2056,7 +2248,7 @@ export default function AdminRentalsPage() {
                       </p>
                     )}
                   </div>
-                  <span className="font-black text-brand-yellow">Bs. {price * item.quantity}</span>
+              <span className="font-black text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : `Bs. ${price * item.quantity}`}</span>
                 </div>
               );
             })}
@@ -2065,7 +2257,7 @@ export default function AdminRentalsPage() {
 
         <div className="bg-brand-yellow text-brand-black p-5 rounded-2xl text-center shadow-lg shadow-brand-yellow/10">
           <p className="text-[10px] font-black uppercase tracking-wider mb-0.5">Monto Total a Cobrar</p>
-          <p className="text-3xl font-black">Bs. {cartTotal}</p>
+          <p className="text-3xl font-black">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : `Bs. ${cartTotal}`}</p>
         </div>
 
         <div className="flex gap-2 pt-4">
@@ -2133,8 +2325,13 @@ export default function AdminRentalsPage() {
               setNewRentalCart([]);
               setNewRentalStep(1);
               setNewRentalFlow('immediate');
-              setNewRentalDocumentType('fisico');
+              setNewRentalDocumentType('pendiente');
               setNewRentalDocumentCustody('');
+              setNewRentalQuickPhone('');
+              setNewRentalQuickName('');
+              setNewRentalStore(adminProfile?.store && adminProfile.store !== 'all'
+                ? adminProfile.store
+                : inventory.find(item => item.itemType === 'bike' && item.active && item.availableForRental)?.store || 'Cochabamba');
               setNewRentalForm({
                 date: toBoliviaDateString(),
                 pickupTime: new Date().toTimeString().slice(0, 5),
@@ -2412,6 +2609,7 @@ export default function AdminRentalsPage() {
                     <Badge className={`${statusColors[g.status] || 'bg-white/10 text-white'} rounded-full px-2 py-0.5 text-[9px] font-black uppercase border`}>
                       {statusLabels[g.status] || g.status}
                     </Badge>
+                    {g.freeTimeMode && <Badge className="rounded-full border-0 bg-amber-400/15 px-2 py-0.5 text-[9px] font-black uppercase text-amber-200">Tiempo Libre</Badge>}
                     <Badge className={`${paymentStatusColors[g.paymentStatus || 'unpaid']} rounded-full px-1.5 py-0.2 text-[8px] font-bold uppercase`}>
                       {paymentStatusLabels[g.paymentStatus || 'unpaid']}
                     </Badge>
@@ -2433,8 +2631,8 @@ export default function AdminRentalsPage() {
                       </span>
                     ))}
                   </div>
-                  <p className="text-white/30 text-[10px] font-bold mt-1.5 uppercase">
-                    Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Pago: {g.paymentMethod}
+                  <p className="text-white/50 text-[10px] font-bold mt-1.5 uppercase">
+                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · <FreeTimeClock startedAtMs={g.items[0]?.startTimestamp} /> · teléfono {g.customerPhone || 'pendiente'}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Pago: {g.paymentMethod}</>}
                   </p>
                 </div>
 
@@ -2523,6 +2721,7 @@ export default function AdminRentalsPage() {
 
                 <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 text-xs space-y-1.5">
                   <p className="text-white/50 font-bold uppercase text-[9px]">Cliente: {returnModalGroup.customerName}</p>
+                  {returnModalGroup.freeTimeMode && <p className="font-bold text-amber-200">Tiempo Libre · el servidor calculará duración y tarifa al confirmar la devolución.</p>}
                   {returnModalGroup.items.map((item, idx) => (
                     <p key={idx} className="text-white font-black">
                       • {item.quantity}x {item.productName} {item.selectedWheelSize ? `(Aro ${item.selectedWheelSize})` : ''}
@@ -2531,7 +2730,7 @@ export default function AdminRentalsPage() {
                 </div>
 
                 {/* Financial Summary */}
-                <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 space-y-2 text-xs">
+                {!returnModalGroup.freeTimeMode && <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 space-y-2 text-xs">
                   <div className="flex justify-between items-center text-white/60">
                     <span>Importe original acordado:</span>
                     <span className="font-mono font-bold text-white">Bs. {returnModalGroup.total}</span>
@@ -2544,10 +2743,10 @@ export default function AdminRentalsPage() {
                     <span>Saldo pendiente base:</span>
                     <span className="font-mono text-brand-yellow">Bs. {pendingBalance}</span>
                   </div>
-                </div>
+                </div>}
 
                 {/* Adjustments: Return time and extra fees */}
-                <div className="grid grid-cols-2 gap-3">
+                {!returnModalGroup.freeTimeMode && <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-[10px] text-white/40 font-bold uppercase">Hora real retorno</label>
                     <Input
@@ -2570,20 +2769,18 @@ export default function AdminRentalsPage() {
                       className="bg-black/35 border-white/10 h-10 text-xs font-bold text-white rounded-xl"
                     />
                   </div>
-                </div>
+                </div>}
 
                 {/* Damaged bikes & damage fee */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
+                <div className={`grid ${returnModalGroup.freeTimeMode ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
+                  {returnModalGroup.freeTimeMode ? <label className="flex items-center gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-xs font-bold text-amber-200">
+                    <input type="checkbox" checked={returnDamagedUnits > 0} onChange={event => setReturnDamagedUnits(event.target.checked ? 1 : 0)} />
+                    Bicicleta dañada: apartar en mantenimiento
+                  </label> : <div className="space-y-1">
                     <label className="text-[10px] text-amber-300 font-bold uppercase">Bicicletas a taller</label>
-                    <Input
-                      type="number" min={0} step={1}
-                      value={returnDamagedUnits}
-                      onChange={e => setReturnDamagedUnits(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-                      className="bg-black/35 border-amber-500/20 h-10 text-xs font-bold text-amber-200 rounded-xl"
-                    />
-                  </div>
-                  <div className="space-y-1">
+                    <Input type="number" min={0} step={1} value={returnDamagedUnits} onChange={e => setReturnDamagedUnits(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className="bg-black/35 border-amber-500/20 h-10 text-xs font-bold text-amber-200 rounded-xl" />
+                  </div>}
+                  {!returnModalGroup.freeTimeMode && <div className="space-y-1">
                     <label className="text-[10px] text-amber-300 font-bold uppercase">Recargo por daños (Bs)</label>
                     <Input
                       type="number" min={0} step={1}
@@ -2595,11 +2792,11 @@ export default function AdminRentalsPage() {
                       }}
                       className="bg-black/35 border-amber-500/20 h-10 text-xs font-bold text-amber-200 rounded-xl"
                     />
-                  </div>
+                  </div>}
                 </div>
 
                 {/* Settlement payment */}
-                <div className="rounded-2xl bg-black/40 border border-white/10 p-3.5 space-y-2">
+                {returnModalGroup.freeTimeMode ? <p className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-3 text-xs text-amber-100">Después de registrar la devolución se mostrará la liquidación del servidor y podrás cobrar el total o un abono en Efectivo, QR o Transferencia.</p> : <div className="rounded-2xl bg-black/40 border border-white/10 p-3.5 space-y-2">
                   <div className="flex items-center justify-between font-black text-sm text-brand-yellow">
                     <span>Total a liquidar:</span>
                     <span className="text-lg">Bs. {finalTotalToSettle}</span>
@@ -2638,10 +2835,10 @@ export default function AdminRentalsPage() {
                       />
                     </div>
                   )}
-                </div>
+                </div>}
 
                 {/* Physical ID document return */}
-                <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
+                {(returnModalGroup.freeTimeMode ? returnModalGroup.items[0]?.documentCustodyType === 'physical' : true) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
                   <input
                     type="checkbox"
                     id="docReturned"
@@ -2650,9 +2847,9 @@ export default function AdminRentalsPage() {
                     className="rounded border-white/10 bg-black/40 text-brand-yellow focus:ring-0 cursor-pointer"
                   />
                   <label htmlFor="docReturned" className="text-xs font-bold text-white/80 cursor-pointer select-none">
-                    🪪 Documento físico (CI / Carnet) devuelto al cliente conforme
+                    🪪 Confirmo devolución del documento físico al cliente
                   </label>
-                </div>
+                </div>}
 
                 <div className="space-y-1">
                   <label className="text-[10px] text-white/40 font-bold uppercase">Observaciones de recepción / Estado físico</label>
@@ -2724,6 +2921,37 @@ export default function AdminRentalsPage() {
               </>}
               {((paymentType === 'receipt' && paymentMethod !== 'Efectivo') || paymentType !== 'receipt') && <label className="flex gap-2 items-start text-xs"><input type="checkbox" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} />{paymentType === 'receipt' ? 'Confirmo que el pago QR/transferencia fue recibido.' : `Confirmo expresamente este ${paymentType === 'refund' ? 'reembolso' : 'ajuste contable'}.`}</label>}
               <div className="flex gap-2"><Button variant="ghost" disabled={Boolean(busyActionByGroup[group.id])} onClick={() => setPaymentModalGroup(null)}>Cancelar</Button><Button disabled={Boolean(busyActionByGroup[group.id]) || Number(paymentAmount) <= 0 || ((paymentType !== 'receipt') && (!paymentReference || !paymentReason.trim() || !paymentConfirmed)) || ((paymentType === 'receipt' && paymentMethod !== 'Efectivo') && !paymentConfirmed)} onClick={handleRecordPaymentMovement}>{busyActionByGroup[group.id] === 'payment' ? 'Registrando…' : 'Guardar movimiento'}</Button></div>
+            </div>;
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!freeTimeReceiptGroup} onOpenChange={open => { if (!open) setFreeTimeReceiptGroup(null); }}>
+        <DialogContent className="max-w-md w-[95vw] bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+          {freeTimeReceiptGroup && (() => {
+            const group = freeTimeReceiptGroup;
+            const row = group.items[0];
+            const movements = rentalPaymentMovements.filter(movement => movement.reservationCode === group.reservationCode);
+            const receipts = movements.filter(movement => movement.type === 'receipt').reduce((sum, movement) => sum + Number(movement.amount || 0), 0);
+            const paid = Math.max(receipts, Number(row.amountPaid) || 0);
+            const pricingStatus = String(row.freeTimePricing?.status || 'rate_unavailable');
+            return <div className="space-y-4">
+              <DialogHeader><DialogTitle className="font-black text-white">Comprobante · Tiempo Libre</DialogTitle></DialogHeader>
+              <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
+                <p className="font-black text-brand-yellow">{group.reservationCode}</p>
+                <p className="mt-2">{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ` · Aro ${row.selectedWheelSize}` : ''}</p>
+                <p className="text-white/60">Cliente: {group.customerName}{group.customerPhone ? ` · ${group.customerPhone}` : ''}</p>
+                <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
+                <p className="text-white/60">Duración: {Math.floor((Number(row.freeTimeElapsedMilliseconds) || 0) / 60_000)} min</p>
+              </div>
+              <div className="space-y-1 rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
+                <p className="flex justify-between"><span>Total liquidado</span><strong>Bs. {group.total.toFixed(2)}</strong></p>
+                <p className="flex justify-between"><span>Pagos registrados</span><strong>Bs. {paid.toFixed(2)}</strong></p>
+                <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {Math.max(0, group.total - paid).toFixed(2)}</strong></p>
+                {pricingStatus === 'excess_review' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
+                {pricingStatus === 'rate_unavailable' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
+              </div>
+              <Button className="w-full bg-brand-yellow font-black text-brand-black" onClick={() => setFreeTimeReceiptGroup(null)}>Cerrar comprobante</Button>
             </div>;
           })()}
         </DialogContent>
@@ -2889,6 +3117,28 @@ export default function AdminRentalsPage() {
                       );
                     })()}
                   </div>
+
+                  {selected.freeTimeMode && <div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
+                    <h4 className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">Custodia de identificación</h4>
+                    <p className="text-xs text-white/70">Tipo: {selected.items[0]?.documentCustodyType || 'pending'} · Estado: {selected.items[0]?.documentCustodyStatus || 'pending'}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {(selected.items[0]?.documentCustodyType === 'physical' ? [selected.items[0]?.documentCustodyStatus === 'returned' ? 'held' : 'returned']
+                        : selected.items[0]?.documentCustodyType === 'digital' ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
+                        const row = selected.items[0];
+                        const confirmed = nextStatus !== 'returned' || confirm('¿Confirmas que el documento físico fue devuelto al cliente?');
+                        if (!confirmed) return;
+                        setCustodySaving(true);
+                        try {
+                          await updateFreeTimeDocumentCustody({ sessionId: row.id, status: nextStatus as 'held' | 'returned' | 'verified', idempotencyKey: `doc_${crypto.randomUUID().replaceAll('-', '')}` });
+                          const nextType = nextStatus === 'verified' ? 'digital' : 'physical';
+                          const next = { ...selected, items: selected.items.map(item => ({ ...item, documentCustodyType: nextType as Rental['documentCustodyType'], documentCustodyStatus: nextStatus as Rental['documentCustodyStatus'] })) };
+                          setSelected(next);
+                        } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo actualizar la custodia.'); }
+                        finally { setCustodySaving(false); }
+                      }} className="border border-white/10 bg-white/5 text-white hover:bg-white/10">{custodySaving ? 'Guardando…' : nextStatus === 'held' ? 'Registrar documento físico recibido' : nextStatus === 'returned' ? 'Marcar documento devuelto' : 'Verificar identificación digital'}</Button>)}
+                    </div>
+                    {selected.items[0]?.documentCustodyType === 'digital' && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                  </div>}
 
                   {/* Rental Products Snapshot Card */}
                   <div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-3">

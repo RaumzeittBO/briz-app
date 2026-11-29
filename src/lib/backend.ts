@@ -179,7 +179,7 @@ export interface FreeTimeSessionView {
     tariffSnapshot: { firstHour: number | null; halfDay: number | null; additionalHour: number | null; fullDay: number | null } | null;
 }
 
-export async function startFreeTimeRental(input: { idempotencyKey: string; itemId: string; store: string; wheelSize?: string; customerId?: string }): Promise<{ sessionId: string; reservationCode: string; duplicate: boolean }> {
+export async function startFreeTimeRental(input: { idempotencyKey: string; itemId: string; store: string; wheelSize?: string; customerId?: string; quickPhone?: string; customerName?: string; documentCustodyType?: 'physical' | 'digital' | 'pending'; documentCustodyNote?: string }): Promise<{ sessionId: string; reservationCode: string; duplicate: boolean }> {
     const result = await httpsCallable<typeof input, { sessionId: string; reservationCode: string; duplicate: boolean }>(functions, 'startFreeTimeRental')(input);
     return result.data;
 }
@@ -189,8 +189,13 @@ export async function listFreeTimeRentals(): Promise<{ sessions: FreeTimeSession
     return result.data;
 }
 
-export async function finishFreeTimeRental(input: { sessionId: string; idempotencyKey: string; damaged: boolean; conditionNotes?: string }): Promise<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string }> {
-    const result = await httpsCallable<typeof input, { duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string }>(functions, 'finishFreeTimeRental')(input);
+export async function finishFreeTimeRental(input: { sessionId: string; idempotencyKey: string; damaged: boolean; conditionNotes?: string; documentReturned?: boolean }): Promise<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string; total?: number; pricing?: Record<string, unknown> }> {
+    const result = await httpsCallable<typeof input, { duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string; total?: number; pricing?: Record<string, unknown> }>(functions, 'finishFreeTimeRental')(input);
+    return result.data;
+}
+
+export async function updateFreeTimeDocumentCustody(input: { sessionId: string; status: 'held' | 'returned' | 'verified' | 'pending'; idempotencyKey: string }): Promise<{ duplicate: boolean; status: string }> {
+    const result = await httpsCallable<typeof input, { duplicate: boolean; status: string }>(functions, 'updateFreeTimeDocumentCustody')(input);
     return result.data;
 }
 

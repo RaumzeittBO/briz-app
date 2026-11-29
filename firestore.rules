@@ -162,7 +162,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['actorUid', 'changedFields', 'createdAt'])
           && request.resource.data.actorUid == request.auth.uid
           && request.resource.data.changedFields is list
-          && request.resource.data.changedFields.hasOnly(['businessName', 'phone', 'address', 'email', 'whatsapp', 'hours'])
+          && request.resource.data.changedFields.hasOnly(['businessName', 'phone', 'address', 'email', 'whatsapp', 'mapsUrl', 'facebookUrl', 'instagramUrl', 'tiktokUrl', 'hours'])
           && request.resource.data.createdAt is timestamp;
         allow update, delete: if false;
       }
@@ -171,12 +171,16 @@ service cloud.firestore {
     match /settings/public_business {
       allow read: if true;
       allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['businessName', 'phone', 'address', 'email', 'whatsapp', 'hours', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['businessName', 'phone', 'address', 'email', 'whatsapp', 'mapsUrl', 'facebookUrl', 'instagramUrl', 'tiktokUrl', 'hours', 'updatedAt'])
         && request.resource.data.businessName is string
         && request.resource.data.phone is string
         && request.resource.data.address is string
         && request.resource.data.email is string
         && request.resource.data.whatsapp is string
+        && (!('mapsUrl' in request.resource.data) || (request.resource.data.mapsUrl is string && request.resource.data.mapsUrl.size() <= 500))
+        && (!('facebookUrl' in request.resource.data) || (request.resource.data.facebookUrl is string && request.resource.data.facebookUrl.size() <= 500))
+        && (!('instagramUrl' in request.resource.data) || (request.resource.data.instagramUrl is string && request.resource.data.instagramUrl.size() <= 500))
+        && (!('tiktokUrl' in request.resource.data) || (request.resource.data.tiktokUrl is string && request.resource.data.tiktokUrl.size() <= 500))
         && request.resource.data.businessName.size() > 0
         && request.resource.data.businessName.size() <= 80
         && request.resource.data.phone.size() <= 40

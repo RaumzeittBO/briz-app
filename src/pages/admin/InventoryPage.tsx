@@ -1494,7 +1494,7 @@ export default function InventoryPage() {
                         <Input
                           value={editingVal}
                           onChange={e => setEditingVal(e.target.value)}
-                          className="bg-black/60 border-white/10 h-8 text-xs rounded-lg text-white flex-1 focus:ring-brand-yellow/50"
+                          className="bg-white border-brand-charcoal/20 h-9 text-xs font-bold rounded-lg text-brand-charcoal flex-1 focus:ring-2 focus:ring-brand-yellow"
                           autoFocus
                           onKeyDown={async e => {
                             if (e.key === 'Enter') {

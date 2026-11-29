@@ -377,8 +377,11 @@
 .admin-light-theme main [class*="bg-black/20"],
 .admin-light-theme main [class*="bg-black/25"],
 .admin-light-theme main [class*="bg-black/30"],
-.admin-light-theme main [class*="bg-black/40"] {
+.admin-light-theme main [class*="bg-black/35"],
+.admin-light-theme main [class*="bg-black/40"],
+.admin-light-theme main [class*="bg-black/45"] {
   background-color: rgba(255, 249, 232, 0.9) !important;
+  color: #203253;
 }
 
 .admin-light-theme main [class*="text-white"] {
@@ -387,7 +390,41 @@
 
 .admin-light-theme main [class*="text-white/"],
 .admin-light-theme main [class*="placeholder:text-white/"] {
-  color: rgba(32, 50, 83, 0.62) !important;
+  color: rgba(32, 50, 83, 0.72) !important;
+}
+
+/* Preserve crisp white text on intentionally solid dark or saturated semantic buttons/badges */
+.admin-light-theme main :is(
+  .bg-black,
+  [class*="bg-stone-9"],
+  [class*="bg-stone-8"],
+  [class*="bg-neutral-9"],
+  [class*="bg-zinc-9"],
+  [class*="bg-slate-9"],
+  [class*="bg-gray-9"],
+  [class*="bg-red-5"],
+  [class*="bg-red-6"],
+  [class*="bg-red-7"],
+  [class*="bg-emerald-5"],
+  [class*="bg-emerald-6"],
+  [class*="bg-emerald-7"],
+  [class*="bg-green-5"],
+  [class*="bg-green-6"],
+  [class*="bg-green-7"],
+  [class*="bg-blue-5"],
+  [class*="bg-blue-6"],
+  [class*="bg-blue-7"],
+  [class*="bg-indigo-6"],
+  [class*="bg-amber-6"],
+  [class*="bg-amber-7"],
+  .bg-brand-cyan
+)[class*="text-white"] {
+  color: #ffffff !important;
+}
+
+.admin-light-theme main select option {
+  background-color: #ffffff !important;
+  color: #203253 !important;
 }
 
 .briz-social-icon:hover::after,

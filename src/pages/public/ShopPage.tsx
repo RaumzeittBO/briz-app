@@ -1,7 +1,7 @@
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Search, ShoppingCart, MessageCircle, X, Plus, Minus, ChevronRight, Bike, Wrench } from 'lucide-react';
+import { Search, ShoppingCart, MessageCircle, X, Plus, Minus, Bike, Wrench } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -20,6 +20,7 @@ import { getValidProductImages } from '@/lib/productGallery';
 
 import { generateShopWhatsAppLink } from '@/lib/whatsapp';
 import { businessWhatsAppUrl } from '@/lib/businessConfig';
+import { CarouselArrows, useCarouselNavigation } from '@/components/common/CarouselArrows';
 
 const fadeUp = {
     initial: { opacity: 0, y: 30 },
@@ -81,15 +82,9 @@ export default function ShopPage() {
     const [checkoutStep, setCheckoutStep] = useState<'cart' | 'checkout'>('cart');
     const [selectedProduct, setSelectedProduct] = useState<ShopItem | null>(null);
 
-    // Dynamic Scroll Container Refs
-    const scrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-    const scrollRight = (catKey: string) => {
-        const ref = scrollRefs.current[catKey];
-        if (ref) {
-            ref.scrollBy({ left: 320, behavior: 'smooth' });
-        }
-    };
+    // Dynamic Scroll Container Refs & edge tracking
+    const { setContainerRef, updateKeyState, scrollLeft, scrollRight, getEdges } =
+        useCarouselNavigation(`${category}|${search}|${expandedCategory ?? ''}|${inventory.length}|${combos.length}`);
 
     // Form state
     const [name, setName] = useState('');
@@ -250,7 +245,8 @@ export default function ShopPage() {
                 {/* Horizontal Slider Area */}
                 <div className="relative group/slider">
                     <div 
-                        ref={(el) => { scrollRefs.current[catKey] = el; }}
+                        ref={setContainerRef(catKey)}
+                        onScroll={() => updateKeyState(catKey)}
                         className="briz-horizontal-slider flex overflow-x-auto gap-6 pb-6 pt-2 snap-x snap-mandatory scroll-smooth px-1"
                     >
                         {productsList.map((item) => (
@@ -336,14 +332,14 @@ export default function ShopPage() {
                         ))}
                     </div>
 
-                    {/* Navigation right arrow */}
-                    <button 
-                        onClick={() => scrollRight(catKey)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 z-10 bg-white/90 hover:bg-white text-brand-black shadow-lg rounded-full w-11 h-11 flex items-center justify-center border border-gray-200 transition-transform active:scale-95 opacity-0 group-hover/slider:opacity-100 pointer-events-none group-hover/slider:pointer-events-auto duration-300"
-                        aria-label="Deslizar a la derecha"
-                    >
-                        <ChevronRight className="w-6 h-6 text-brand-black" strokeWidth={2.5} />
-                    </button>
+                    {/* Navigation left & right arrows */}
+                    <CarouselArrows
+                        canScrollLeft={getEdges(catKey).canScrollLeft}
+                        canScrollRight={getEdges(catKey).canScrollRight}
+                        onScrollLeft={() => scrollLeft(catKey)}
+                        onScrollRight={() => scrollRight(catKey)}
+                        language={language}
+                    />
                 </div>
             </div>
         );

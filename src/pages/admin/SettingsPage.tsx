@@ -248,7 +248,14 @@ export default function SettingsPage() {
     const handleSaveBusiness = async (event: React.FormEvent) => {
         event.preventDefault();
         if (businessSaving) return;
-        const validationError = validatePublicBusinessConfig(businessDraft);
+        const normalizedDraft: PublicBusinessConfig = {
+            ...businessDraft,
+            mapsUrl: businessDraft.mapsUrl.trim(),
+            facebookUrl: businessDraft.facebookUrl.trim(),
+            instagramUrl: businessDraft.instagramUrl.trim(),
+            tiktokUrl: businessDraft.tiktokUrl.trim(),
+        };
+        const validationError = validatePublicBusinessConfig(normalizedDraft);
         if (validationError) {
             setBusinessError(validationError);
             setBusinessMessage('');
@@ -259,12 +266,12 @@ export default function SettingsPage() {
         setBusinessError('');
         try {
             const updates: PublicBusinessConfigUpdate = {};
-            (['businessName', 'phone', 'address', 'email', 'whatsapp'] as const).forEach(field => {
-                if (businessDraft[field] !== businessBase[field]) updates[field] = businessDraft[field];
+            (['businessName', 'phone', 'address', 'email', 'whatsapp', 'mapsUrl', 'facebookUrl', 'instagramUrl', 'tiktokUrl'] as const).forEach(field => {
+                if (normalizedDraft[field] !== businessBase[field]) updates[field] = normalizedDraft[field];
             });
             const changedHours = Object.fromEntries(BUSINESS_DAY_KEYS
-                .filter(day => JSON.stringify(businessDraft.hours[day]) !== JSON.stringify(businessBase.hours[day]))
-                .map(day => [day, businessDraft.hours[day]]));
+                .filter(day => JSON.stringify(normalizedDraft.hours[day]) !== JSON.stringify(businessBase.hours[day]))
+                .map(day => [day, normalizedDraft.hours[day]]));
             if (Object.keys(changedHours).length > 0) updates.hours = changedHours;
             if (Object.keys(updates).length === 0) {
                 setBusinessDirty(false);
@@ -272,7 +279,8 @@ export default function SettingsPage() {
                 return;
             }
             await updatePublicBusinessConfig(updates);
-            setBusinessBase(businessDraft);
+            setBusinessDraft(normalizedDraft);
+            setBusinessBase(normalizedDraft);
             setBusinessDirty(false);
             setBusinessMessage('Configuración del negocio guardada correctamente.');
         } catch (error) {
@@ -437,6 +445,30 @@ export default function SettingsPage() {
                     </div>
                     <div className="space-y-4 border-t border-white/5 pt-5">
                         <div>
+                            <h3 className="text-sm font-black text-white">Ubicación y redes sociales</h3>
+                            <p className="mt-1 text-xs font-medium text-white/50">Enlaces públicos mostrados en el pie de página y contacto.</p>
+                        </div>
+                        <div className="space-y-2">
+                            <Label htmlFor="business-maps-url" className="text-white/30 font-bold uppercase tracking-widest text-[10px]">URL de Google Maps (ficha exacta del local)</Label>
+                            <Input id="business-maps-url" type="url" value={businessDraft.mapsUrl} onChange={event => updateBusinessDraft({ mapsUrl: event.target.value })} placeholder="https://maps.app.goo.gl/..." className="h-12 bg-black/40 border-white/5 rounded-xl text-white font-bold focus:ring-brand-yellow/50" />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="space-y-2">
+                                <Label htmlFor="business-facebook-url" className="text-white/30 font-bold uppercase tracking-widest text-[10px]">URL de Facebook</Label>
+                                <Input id="business-facebook-url" type="url" value={businessDraft.facebookUrl} onChange={event => updateBusinessDraft({ facebookUrl: event.target.value })} placeholder="https://www.facebook.com/..." className="h-12 bg-black/40 border-white/5 rounded-xl text-white font-bold focus:ring-brand-yellow/50" />
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="business-instagram-url" className="text-white/30 font-bold uppercase tracking-widest text-[10px]">URL de Instagram</Label>
+                                <Input id="business-instagram-url" type="url" value={businessDraft.instagramUrl} onChange={event => updateBusinessDraft({ instagramUrl: event.target.value })} placeholder="https://www.instagram.com/..." className="h-12 bg-black/40 border-white/5 rounded-xl text-white font-bold focus:ring-brand-yellow/50" />
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="business-tiktok-url" className="text-white/30 font-bold uppercase tracking-widest text-[10px]">URL de TikTok</Label>
+                                <Input id="business-tiktok-url" type="url" value={businessDraft.tiktokUrl} onChange={event => updateBusinessDraft({ tiktokUrl: event.target.value })} placeholder="https://www.tiktok.com/@..." className="h-12 bg-black/40 border-white/5 rounded-xl text-white font-bold focus:ring-brand-yellow/50" />
+                            </div>
+                        </div>
+                    </div>
+                    <div className="space-y-4 border-t border-white/5 pt-5">
+                        <div>
                             <h3 className="text-sm font-black text-white">Horarios de atención</h3>
                             <p className="mt-1 text-[11px] font-medium text-white/40">Configura cada día por separado, con horario continuo o dos turnos.</p>
                         </div>
@@ -496,13 +528,13 @@ export default function SettingsPage() {
                             })}
                         </div>
                     </div>
-                    <div className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-4">
-                        <h3 className="text-xs font-black uppercase tracking-wider text-amber-200">Excepciones fuera de horario</h3>
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-400/10 p-4">
+                        <h3 className="text-xs font-black uppercase tracking-wider text-amber-900">Excepciones fuera de horario</h3>
                         <p className="mt-2 text-xs leading-relaxed text-white/60">Deshabilitadas hasta que BRIZ apruebe sus condiciones. No se han definido minutos máximos, cantidad mínima, duraciones, sucursales, aprobadores ni cargos; por eso no se aceptan automáticamente reservas fuera del horario configurado. El cliente puede consultar por WhatsApp, sin crear una reserva. Cuando BRIZ defina esos límites, se podrá habilitar un flujo administrativo con aprobación y auditoría.</p>
                     </div>
                     <div className="flex flex-col-reverse gap-3 border-t border-white/5 pt-5 sm:flex-row sm:items-center">
-                        <p role="status" className="flex-1 text-xs font-bold text-emerald-300">{businessMessage}</p>
-                        {businessError && <p role="alert" className="flex-1 text-xs font-bold text-red-300">{businessError}</p>}
+                        <p role="status" className="flex-1 text-xs font-bold text-emerald-700">{businessMessage}</p>
+                        {businessError && <p role="alert" className="flex-1 text-xs font-bold text-red-700">{businessError}</p>}
                         <Button type="submit" disabled={businessSaving || !businessDirty} className="h-11 rounded-full bg-brand-yellow px-7 font-black text-brand-black hover:bg-white disabled:opacity-50">
                             {businessSaving ? 'Guardando…' : 'Guardar información del negocio'}
                         </Button>

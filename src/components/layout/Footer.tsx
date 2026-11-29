@@ -3,34 +3,39 @@ import { Facebook, Instagram, MapPin, MessageCircle } from 'lucide-react';
 import { useLanguage } from '@/context/LanguageContext';
 import ArtworkPicture from '@/components/ArtworkPicture';
 import { useStore } from '@/context/StoreContext';
-import { businessMapUrl, businessWhatsAppUrl } from '@/lib/businessConfig';
+import {
+    businessMapUrl,
+    businessWhatsAppUrl,
+    DEFAULT_PUBLIC_BUSINESS_CONFIG,
+    safeExternalUrl,
+} from '@/lib/businessConfig';
 
 const contactLinks = [
     {
+        key: 'maps',
         labelEs: 'Ubicación',
         labelEn: 'Location',
-        href: 'https://maps.app.goo.gl/tgqw7ZK51Y68Q7L7A?g_st=iwb',
         icon: MapPin,
     },
     {
+        key: 'whatsapp',
         labelEs: 'WhatsApp',
         labelEn: 'WhatsApp',
-        href: '',
         icon: MessageCircle,
     },
     {
+        key: 'facebook',
         labelEs: 'Facebook',
         labelEn: 'Facebook',
-        href: 'https://www.facebook.com/Briz.Bolivia',
         icon: Facebook,
     },
     {
+        key: 'instagram',
         labelEs: 'Instagram',
         labelEn: 'Instagram',
-        href: 'https://www.instagram.com/briz.bolivia',
         icon: Instagram,
     },
-];
+] as const;
 
 function TikTokIcon({ className }: { className?: string }) {
     return (
@@ -55,11 +60,19 @@ export default function Footer() {
                         {contactLinks.map((link) => {
                             const Icon = link.icon;
                             const label = language === 'es' ? link.labelEs : link.labelEn;
+                            const href =
+                                link.key === 'whatsapp'
+                                    ? businessWhatsAppUrl(publicBusinessConfig.whatsapp)
+                                    : link.key === 'maps'
+                                        ? businessMapUrl(publicBusinessConfig.address, publicBusinessConfig.mapsUrl)
+                                        : link.key === 'facebook'
+                                            ? safeExternalUrl(publicBusinessConfig.facebookUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.facebookUrl)
+                                            : safeExternalUrl(publicBusinessConfig.instagramUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.instagramUrl);
 
                             return (
                                 <a
-                                    key={link.labelEs}
-                                    href={link.labelEs === 'WhatsApp' ? businessWhatsAppUrl(publicBusinessConfig.whatsapp) : link.labelEs === 'Ubicación' ? businessMapUrl(publicBusinessConfig.address) : link.href}
+                                    key={link.key}
+                                    href={href}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     aria-label={label}
@@ -71,7 +84,7 @@ export default function Footer() {
                         })}
 
                         <a
-                            href="https://www.tiktok.com/@briz.bolivia"
+                            href={safeExternalUrl(publicBusinessConfig.tiktokUrl, DEFAULT_PUBLIC_BUSINESS_CONFIG.tiktokUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label="TikTok"

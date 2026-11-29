@@ -19,7 +19,7 @@ const uiEnabled = isFreeTimeUiEnabled({
   explicitFlag: import.meta.env.VITE_ENABLE_FREE_TIME_EMULATOR,
 });
 
-type PendingStart = { fingerprint: string; key: string; itemId: string; store: string; wheelSize?: string; customerId?: string };
+type PendingStart = { fingerprint: string; key: string; itemId: string; store: string; wheelSize?: string; customerId?: string; quickPhone?: string; customerName?: string };
 type PendingFinish = { fingerprint: string; key: string };
 const pendingStorageKey = 'briz_free_time_start_pending';
 
@@ -56,6 +56,8 @@ export default function FreeTimePage() {
   const [selectedItem, setSelectedItem] = useState(storedStartAttempt?.itemId || '');
   const [wheelSize, setWheelSize] = useState(storedStartAttempt?.wheelSize || '');
   const [customerId, setCustomerId] = useState(storedStartAttempt?.customerId || '');
+  const [quickPhone, setQuickPhone] = useState(storedStartAttempt?.quickPhone || '');
+  const [customerName, setCustomerName] = useState(storedStartAttempt?.customerName || '');
   const [pendingStart, setPendingStart] = useState<PendingStart | null>(storedStartAttempt);
   const [finishing, setFinishing] = useState('');
   const [finishTarget, setFinishTarget] = useState<FreeTimeSessionView | null>(null);
@@ -157,7 +159,7 @@ export default function FreeTimePage() {
 
   const start = async () => {
     if (!selectedBike || !selectedStore) return;
-    const draft = { itemId: selectedBike.id, store: selectedStore, ...(wheelSize ? { wheelSize } : {}), ...(customerId ? { customerId } : {}) };
+    const draft = { itemId: selectedBike.id, store: selectedStore, ...(wheelSize ? { wheelSize } : {}), ...(customerId ? { customerId } : {}), ...(!customerId && quickPhone.trim() ? { quickPhone: quickPhone.trim() } : {}), ...(!customerId && customerName.trim() ? { customerName: customerName.trim() } : {}), documentCustodyType: 'pending' as const };
     const fingerprint = JSON.stringify(draft);
     const attempt = pendingStart?.fingerprint === fingerprint
       ? pendingStart
@@ -204,7 +206,7 @@ export default function FreeTimePage() {
     <main className="mx-auto max-w-2xl p-6 sm:p-10">
       <Card className="border-amber-300 bg-amber-50"><CardContent className="flex gap-3 p-6 text-amber-950">
         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
-        <div><h1 className="font-black">Tiempo Libre no está habilitado</h1><p className="mt-2 text-sm">Esta fase funciona únicamente en Vite development con Firebase Emulator y activación explícita.</p></div>
+        <div><h1 className="font-black">Tiempo Libre no está habilitado</h1><p className="mt-2 text-sm">Usa la opción Tiempo Libre desde Nuevo Alquiler en el recorrido administrativo.</p></div>
       </CardContent></Card>
     </main>
   );
@@ -244,9 +246,17 @@ export default function FreeTimePage() {
               {customers.filter((customer) => !customer.store || customer.store === selectedStore || customer.store === 'all').map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
             </select>
           </label>
+          {!customerId && <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm font-bold text-stone-700">Teléfono
+              <input inputMode="tel" autoComplete="tel" value={quickPhone} onChange={event => setQuickPhone(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3" />
+            </label>
+            <label className="block text-sm font-bold text-stone-700">Nombre (opcional)
+              <input value={customerName} onChange={event => setCustomerName(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3" />
+            </label>
+          </div>}
           {selectedBike && <p className={`rounded-lg px-3 py-2 text-sm font-semibold ${availableStock > 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>Stock visible: {availableStock}. Functions hará la comprobación definitiva.</p>}
           {pendingStart && <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Hay un inicio con respuesta pendiente. Reintenta con los mismos datos para recuperar su resultado sin duplicarlo.</p>}
-          <Button onClick={() => void start()} disabled={!selectedBike || !selectedStore || availableStock < 1 || loading} className="min-h-12 w-full bg-yellow-400 font-black text-stone-950 hover:bg-yellow-300">
+          <Button onClick={() => void start()} disabled={!selectedBike || !selectedStore || availableStock < 1 || loading || (!customerId && quickPhone.replace(/\D/g, '').length < 7)} className="min-h-12 w-full bg-yellow-400 font-black text-stone-950 hover:bg-yellow-300">
             <Bike className="mr-2 h-4 w-4" />{pendingStart ? 'Reintentar inicio seguro' : 'Iniciar y entregar bicicleta'}
           </Button>
           {pendingStart && <button type="button" onClick={() => { setPendingStart(null); sessionStorage.removeItem(pendingStorageKey); }} className="w-full text-center text-xs font-bold text-stone-500 underline">Descartar reintento local</button>}
@@ -264,7 +274,7 @@ export default function FreeTimePage() {
                     <p className="mt-1 text-xs text-stone-600">{session.reservationCode} · {session.store}{session.wheelSize ? ` · Aro ${session.wheelSize}` : ''}</p><p className="text-xs text-stone-500">{session.customerName} · Inició {new Date(session.startedAt).toLocaleString('es-BO')}</p>
                     <p className="mt-2 font-mono text-lg font-black tabular-nums text-stone-950">{formatElapsed(elapsed)}</p>
                   </div>
-                  <Button onClick={() => { setFinishTarget(session); setDamaged(false); setConditionNotes(''); }} className="min-h-11 shrink-0 bg-stone-900 font-bold text-white hover:bg-stone-700"><RotateCcw className="mr-2 h-4 w-4" />Finalizar uso</Button>
+                  <Button onClick={() => { setFinishTarget(session); setDamaged(false); setConditionNotes(''); }} className="min-h-11 shrink-0 bg-stone-900 font-bold text-white hover:bg-stone-800 focus-visible:ring-2 focus-visible:ring-brand-yellow"><RotateCcw className="mr-2 h-4 w-4" />Finalizar uso</Button>
                 </div>
               </article>;
             })}</div>}
@@ -286,10 +296,12 @@ export default function FreeTimePage() {
           {session.pricingStatus === 'excess_review' && <p className="text-sm text-amber-800">El tiempo superior a ocho horas queda pendiente de revisión.</p>}
           {['incompatible_rates', 'rate_unavailable'].includes(session.pricingStatus ?? '') && <p className="text-sm text-amber-800">Cobro bloqueado. Revisa las tarifas del modelo.</p>}
           <ul className="text-sm" aria-label="Movimientos registrados">{rentalPaymentMovements.filter(m => m.reservationCode === session.reservationCode).map(m => <li key={m.id}>{m.type} · {m.method} · Bs {Number(m.amount).toFixed(2)}</li>)}</ul>
-          <Button variant="outline" onClick={() => setReceiptId(session.id)}>Ver comprobante</Button>
-          {session.total > session.amountPaid && ['settled', 'excess_review'].includes(session.pricingStatus ?? '') && <Button onClick={() => {
-            setPaymentSession(session.id); setPaymentAmount(''); setPaymentMethod('Efectivo'); setPaymentConfirmed(false);
-          }}>Registrar abono</Button>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="outline" className="min-h-10 border-stone-300 text-stone-900 hover:bg-brand-yellow" onClick={() => setReceiptId(session.id)}>Ver comprobante</Button>
+            {session.total > session.amountPaid && ['settled', 'excess_review'].includes(session.pricingStatus ?? '') && <Button className="min-h-10 bg-brand-yellow font-black text-stone-950 hover:bg-yellow-300" onClick={() => {
+              setPaymentSession(session.id); setPaymentAmount(''); setPaymentMethod('Efectivo'); setPaymentConfirmed(false);
+            }}>Registrar abono</Button>}
+          </div>
           </details>)}</div>}
       </CardContent></Card>
       {receipt && <Card><CardContent className="space-y-3 p-4">
@@ -309,14 +321,20 @@ export default function FreeTimePage() {
         </section>
         <div className="flex gap-2"><Button onClick={() => window.print()}>Imprimir comprobante</Button><Button variant="outline" onClick={() => setReceiptId(null)}>Cerrar comprobante</Button></div>
       </CardContent></Card>}
-      {paymentTarget && <Card><CardContent className="space-y-3 p-4">
-        <h2 className="font-bold">Abono · {paymentTarget.reservationCode}</h2>
-        <label className="block">Importe en Bs <input className="block rounded border p-2" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} disabled={paymentBusy} /></label>
-        <label className="block">Método <select className="block rounded border p-2" value={paymentMethod} onChange={e => { setPaymentMethod(e.target.value as RecordRentalPaymentMovementInput['method']); setPaymentConfirmed(false); }} disabled={paymentBusy}>
-          <option>Efectivo</option><option>QR</option><option>Transferencia</option>
-        </select></label>
-        {paymentMethod !== 'Efectivo' && <label className="block"><input type="checkbox" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} disabled={paymentBusy} /> Confirmo que recibí el pago</label>}
-        <div className="flex gap-2"><Button onClick={() => void recordPayment()} disabled={paymentBusy || Number(paymentAmount) <= 0 || (paymentMethod !== 'Efectivo' && !paymentConfirmed)}>Guardar abono</Button><Button variant="outline" onClick={() => setPaymentSession(null)} disabled={paymentBusy}>Cerrar</Button></div>
+      {paymentTarget && <Card className="border-amber-300 bg-amber-50"><CardContent className="space-y-4 p-4 sm:p-6">
+        <h2 className="text-lg font-black text-stone-950">Abono · {paymentTarget.reservationCode}</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm font-bold text-stone-800">Importe en Bs
+            <input className="mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-stone-950" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} disabled={paymentBusy} />
+          </label>
+          <label className="block text-sm font-bold text-stone-800">Método
+            <select className="mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-stone-950" value={paymentMethod} onChange={e => { setPaymentMethod(e.target.value as RecordRentalPaymentMovementInput['method']); setPaymentConfirmed(false); }} disabled={paymentBusy}>
+              <option>Efectivo</option><option>QR</option><option>Transferencia</option>
+            </select>
+          </label>
+        </div>
+        {paymentMethod !== 'Efectivo' && <label className="flex min-h-11 items-center gap-3 rounded-xl bg-white px-3 text-sm font-bold text-stone-800"><input type="checkbox" className="h-5 w-5 accent-amber-600" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} disabled={paymentBusy} /> Confirmo que recibí el pago</label>}
+        <div className="flex flex-wrap gap-2"><Button className="min-h-11 bg-brand-yellow font-black text-stone-950 hover:bg-yellow-300" onClick={() => void recordPayment()} disabled={paymentBusy || Number(paymentAmount) <= 0 || (paymentMethod !== 'Efectivo' && !paymentConfirmed)}>Guardar abono</Button><Button variant="outline" className="min-h-11 border-stone-300 text-stone-900" onClick={() => setPaymentSession(null)} disabled={paymentBusy}>Cerrar</Button></div>
       </CardContent></Card>}
       <p className="flex items-start gap-2 text-xs text-stone-500"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Si se interrumpe el registro de un abono, reintenta con el mismo alquiler, importe y método.</p>
     </main>
