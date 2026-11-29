@@ -188,6 +188,10 @@ export interface Rental {
     customerName: string;
     customerId?: string;
     customerPending?: boolean;
+    freeTimeStartedAt?: string;
+    freeTimePricing?: Record<string, unknown>;
+    documentCustodyType?: 'physical' | 'digital' | 'pending' | 'fisico' | 'pendiente';
+    documentCustodyStatus?: 'held' | 'verified' | 'pending' | 'returned';
     customerPhone: string;
     customerCI: string;
     customerEmail?: string;

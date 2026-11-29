@@ -94,6 +94,38 @@ try {
     console.log(`PASS gallery, reload-ready references, and responsive ${viewport.name}`);
   }
 
+  // The seeded Mamachari rental category contains two cards: at a narrow
+  // viewport the arrows must scroll in both directions and reflect each edge.
+  const carouselContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await carouselContext.addInitScript(() => localStorage.setItem('briz_language', 'es'));
+  const carouselPage = await carouselContext.newPage();
+  carouselPage.setDefaultTimeout(30_000);
+  await carouselPage.goto(`${baseUrl}/rentals`, { waitUntil: 'domcontentloaded' });
+  const rentalTrack = carouselPage.locator('.briz-horizontal-slider').filter({ hasText: 'Mamachari visual' }).first();
+  await rentalTrack.waitFor({ state: 'visible' });
+  const arrows = rentalTrack.locator('xpath=..');
+  const scrollRight = arrows.locator('button[aria-label="Deslizar a la derecha"]');
+  const scrollLeft = arrows.locator('button[aria-label="Deslizar a la izquierda"]');
+  await scrollRight.waitFor({ state: 'visible' });
+  assert.equal(await scrollRight.isDisabled(), false, 'right arrow is enabled at the start of an overflowing rental carousel');
+  assert.equal(await scrollLeft.isDisabled(), true, 'left arrow is disabled at the start');
+  await scrollRight.click();
+  await carouselPage.waitForFunction(element => element.scrollLeft > 4, await rentalTrack.elementHandle());
+  assert.equal(await scrollLeft.isDisabled(), false, 'left navigation becomes available after scrolling right');
+  await scrollLeft.click();
+  await carouselPage.waitForFunction(element => element.scrollLeft <= 4, await rentalTrack.elementHandle());
+  assert.equal(await scrollLeft.isDisabled(), true, 'left arrow returns to its disabled edge state');
+  console.log('PASS rental carousel arrows navigate right and back left at 390x844 with correct edge states');
+
+  await carouselPage.goto(`${baseUrl}/shop`, { waitUntil: 'domcontentloaded' });
+  await carouselPage.getByText('Bicicleta demo para tienda', { exact: true }).waitFor({ state: 'visible' });
+  const shopTracks = carouselPage.locator('.briz-horizontal-slider').filter({ has: carouselPage.getByText('Bicicleta demo para tienda', { exact: true }) });
+  assert.ok(await shopTracks.count() >= 1, 'the seeded shop item renders in its horizontal carousel');
+  const shopArrows = shopTracks.first().locator('xpath=..');
+  const shopRight = shopArrows.locator('button[aria-label="Deslizar a la derecha"]');
+  assert.equal(await shopRight.isDisabled(), true, 'shop does not enable a right arrow without horizontal overflow');
+  await carouselContext.close();
+
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(() => localStorage.setItem('briz_language', 'es'));
   const page = await context.newPage();

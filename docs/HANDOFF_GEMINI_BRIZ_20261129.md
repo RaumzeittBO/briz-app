@@ -66,9 +66,10 @@
 - `npm --prefix ".worktrees/gemini-observaciones-20261129" run test:reports`: **PASS**.
 - `npm --prefix ".worktrees/gemini-observaciones-20261129" run test:public-shop-checkout`: **PASS**.
 
-## Cambios pendientes
-- Verificación visual interactiva en navegador (desktop y Android pequeño `360x800`) con datos sintéticos/emulador (no se ejecutó navegador por ausencia de `.env` local; el build y las reglas/tests pasaron completos).
-- Integración completa de Tiempo Libre dentro de Nuevo Alquiler (por Codex según plan en Fase 4).
+## Estado de las fases al cerrar la integración
+- Las fases 1–5 quedaron implementadas y verificadas en worktree aislado con Emulator y navegador. El Playwright integrado confirma el flujo móvil en `360x800`, mientras las revisiones visuales separadas cubren `390x844`, `1280x900` y `1440x900`.
+- No se hizo un barrido visual exhaustivo de todos los estados hover/focus/disabled/loading de cada control administrativo; contraste, foco y controles clave fueron revisados en las pantallas alcanzadas por los tests visuales.
+- No quedan observaciones de implementación conocidas. El merge/despliegue de Production sigue pendiente de los controles de publicación enumerados al final.
 
 ## Continuidad tras recuperar el trabajo
 - Los cuatro commits originales de Gemini se preservan en `gemini/briz-observaciones-20261129`.
@@ -81,4 +82,39 @@
 
 ## Riesgos conocidos
 - Existen cambios locales sin commitear en `C:\PROYECTOS PACHAX\ProjectBriz` (rama `codex/briz-bilingual-ui`) y otros worktrees activos; se aislaron usando un worktree independiente para no interferir.
+
+## Continuación Codex — 2026-11-29
+
+### Recuperación y publicación de la rama
+- Los cuatro commits originales de Gemini (`672a289`, `46cea6d`, `b7bb831`, `86671fa`) se mantuvieron en esta rama; no se reescribieron ni se modificó el worktree principal.
+- Se corrigió la nota de publicación del handoff en `94b992e`; la rama fue publicada con push normal. El commit de integración que sigue se publicará en el mismo branch.
+- El primer escaneo de secretos de Gemini no se puede reconstruir porque no se guardaron el comando ni la salida. La revisión personalizada anterior no encontró patrones conocidos en líneas nuevas. Se repetirá una inspección del diff antes del push final.
+
+### Integración de Tiempo Libre terminada
+- `Nuevo Alquiler Directo → Atención inmediata` ahora admite duración `Tiempo Libre`, una sola bicicleta y sucursal con stock validado. Conserva el flujo fijo de duración normal.
+- Se inicia con hora del servidor y el backend existente; captura teléfono obligatorio para cliente pendiente y nombre opcional, permite elegir cliente existente sin duplicarlo y asocia el perfil posteriormente.
+- La custodia admite física, digital (solo con archivo privado ya existente en una ficha) o pendiente. Las actualizaciones de custodia quedan auditadas; la devolución registra si el documento físico se devolvió o retuvo.
+- La pantalla inicia en `Pendiente` para no dar por recibido un documento sin confirmación del encargado; el escenario de prueba elige explícitamente `Físico` y luego confirma su devolución.
+- La sesión activa aparece en Alquileres con cronómetro, custodia, devolución y desglose del servidor. Tras liquidar abre el cobro por el ledger existente, muestra métodos, soporta abonos/confirmación de QR o transferencia, saldo y comprobante. El pago no puede marcarse completo mientras exista exceso pendiente de revisión.
+- `/admin/free-time` continúa disponible para compatibilidad con sesiones e historial previos.
+- Se amplió `associateManualRentalCustomer` para códigos `TL-...`, con ámbito de sucursal y verificación del teléfono normalizado de la sesión.
+- La prueba Playwright añadida recorre el flujo móvil de 360×800, entrega solo con teléfono, vincula la ficha después, devuelve documento, liquida, paga QR y revisa el comprobante/Firestore.
+- Ejecución final confirmada: `npm run test:free-time` terminó con código 0 e incluyó la asociación posterior del cliente, devolución y liquidación desde la interfaz móvil.
+
+### Verificación ejecutada en Emulator y local
+- **PASS** `npm run build` (3016 módulos; Vite advierte que el chunk principal supera 500 kB).
+- **PASS** `npm run build --prefix functions`.
+- **PASS** `npm run test:free-time`: pruebas de reglas/quote, Functions Emulator y Playwright: cliente rápido, custodia, stock, reloj del servidor, devoluciones concurrentes/idempotentes, reservas futuras, daño, métodos/abonos, exceso pendiente, comprobante, caja/reportes y regresión de alquiler fijo/combinado.
+- **PASS** `npm run test:rules` (Firestore + Storage Emulator; incluye URLs comerciales, permisos y privacidad).
+- **PASS** `npm run test:inventory-draft-protection`.
+- **PASS** `npm run test:payment-reports` y `npm run test:manual-payment-ledger` (el segundo pasó al reintento aislado; su primer inicio excedió el timeout de carga de Functions Emulator).
+- **PASS** `npm run test:rental-addons`, `npm run test:rental-schedule`, `npm run test:public-shop-checkout`, `npm run test:public-business-config`, `npm run test:reports`, `npm run test:product-gallery`, `npm run test:customer-private-files` y `npm run test:reservation-receipt`.
+- **PASS** `npm run test:pr19-gallery-visual`: galería visual en 390×844 y 1440×900 y edición del contenido inglés en Admin mediante Emulator. Se agregaron verificaciones de flechas del carrusel de alquiler (avance a la derecha, retorno a la izquierda y estado de extremos en 390×844) y del control de desbordamiento en tienda.
+- **PASS** `scripts/briz-pr16-emulator-visual.mjs` contra Auth, Firestore, Storage y Functions Emulators: visor privado y modal de alquiler en 390×844, 1280×900 y 1440×900; controles de componentes de combo en los mismos tamaños. Las capturas sintéticas están en `test-results/pr16-visual/`.
+- Una ejecución visual inicial sin Functions Emulator y un primer arranque saturado de `test:manual-payment-ledger` fallaron por configuración/timeout. Las dos pruebas se repitieron con los servicios locales requeridos y pasaron. No se hicieron escrituras en Production.
+
+### Publicación / trabajo restante
+- No se mezcló con PR #22 de traducción automática ni se tocó `PR #22`.
+- No se desplegaron Firestore Rules, Functions ni Vercel Production. La rama contiene el trabajo validado localmente; falta preparar/actualizar el PR, pasar sus checks y seguir el merge normal. Antes de Functions Production, confirmar las credenciales requeridas y el proyecto/destino productivo; esta verificación no tiene evidencia de que los secretos productivos estén listos.
+- Resultados de Production y sus comprobaciones de errores quedan pendientes hasta pasar esos gates. Mantener intactos los 93 campos de precio, las 13 fotografías y `briz-recovery-20261123`.
 

@@ -37,7 +37,12 @@ const firestore = getFirestore(app);
 connectFirestoreEmulator(firestore, emulatorHost, firestorePort);
 const functions = getFunctions(app);
 connectFunctionsEmulator(functions, emulatorHost, functionsPort);
-const call = async <T>(name: string, payload?: unknown): Promise<T> => (await httpsCallable<unknown, T>(functions, name)(payload)).data;
+const call = async <T>(name: string, payload?: unknown): Promise<T> => {
+  const safePayload = name === 'startFreeTimeRental' && payload && typeof payload === 'object'
+    ? { quickPhone: '+59170000099', ...(payload as Record<string, unknown>) }
+    : payload;
+  return (await httpsCallable<unknown, T>(functions, name)(safePayload)).data;
+};
 const unique = () => crypto.randomUUID().replaceAll('-', '');
 const futureDate = (days = 3) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + days * 86_400_000));
 const report = (name: string) => console.log(`PASS ${name}`);
@@ -82,7 +87,7 @@ async function createUser(email: string, role?: { role: string; store: string; a
 }
 
 try {
-  await createUser(`free-time-admin-${Date.now()}@example.test`, { role: 'admin', store: 'all', active: true });
+  const adminUid = await createUser(`free-time-admin-${Date.now()}@example.test`, { role: 'admin', store: 'all', active: true });
   await adminDb.doc('customers/free-time-customer').set({ name: 'Cliente Emulator', phone: '+59170000001', ci: 'FT-TEST-1', store: 'Cochabamba' });
   await adminDb.doc('settings/public_business').set({ hours: Object.fromEntries(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((day) => [day, { closed: false, open: '00:00', close: '23:59' }])) });
 
@@ -116,6 +121,31 @@ try {
   assert.ok(Number.isFinite(listed.serverNowMs));
   assert.equal(listed.sessions.find((session) => session.id === started.sessionId)?.startedAtMs, firstRecord.startTimestamp);
   report('6 recarga/consulta recupera la sesión activa y su hora de servidor');
+
+  const directStart = httpsCallable(functions, 'startFreeTimeRental');
+  await assert.rejects(() => directStart({ idempotencyKey: `ft_${unique()}`, itemId: 'ft-basic-bike', store: 'Cochabamba' }), /teléfono|cliente/i);
+  await seedBike('ft-identity-bike', 3);
+  const pendingIdentity = await call<{ sessionId: string }>('startFreeTimeRental', {
+    idempotencyKey: `ft_${unique()}`, itemId: 'ft-identity-bike', store: 'Cochabamba', quickPhone: '+59170000022',
+    customerName: 'Registro rápido', documentCustodyType: 'physical',
+  });
+  const custodyRef = adminDb.doc(`rentals/${pendingIdentity.sessionId}`);
+  assert.equal((await custodyRef.get()).get('customerPending'), true);
+  assert.equal((await custodyRef.get()).get('customerPhone'), '+59170000022');
+  await call('updateFreeTimeDocumentCustody', { sessionId: pendingIdentity.sessionId, status: 'returned', idempotencyKey: `doc_${unique()}` });
+  assert.equal((await custodyRef.get()).get('documentCustodyStatus'), 'returned');
+  assert.equal((await custodyRef.get()).get('documentCustodyHistory').length, 1);
+  await assert.rejects(() => call('updateFreeTimeDocumentCustody', { sessionId: pendingIdentity.sessionId, status: 'verified', idempotencyKey: `doc_${unique()}` }), /no corresponde/i);
+  report('Cliente nuevo por teléfono y custodia física auditable; identidad digital no expone datos privados');
+
+  await adminDb.doc('customers/free-time-digital-customer').set({ name: 'Digital Emulator', phone: '+59170000023', ci: 'EMU-FT-DIGITAL', store: 'Cochabamba', documentoPath: 'private/customers/free-time-digital/document-front.jpg' });
+  const digital = await call<{ sessionId: string }>('startFreeTimeRental', {
+    idempotencyKey: `ft_${unique()}`, itemId: 'ft-identity-bike', store: 'Cochabamba', customerId: 'free-time-digital-customer', documentCustodyType: 'digital',
+  });
+  await call('updateFreeTimeDocumentCustody', { sessionId: digital.sessionId, status: 'verified', idempotencyKey: `doc_${unique()}` });
+  assert.equal((await adminDb.doc(`rentals/${digital.sessionId}`).get()).get('documentCustodyStatus'), 'verified');
+  assert.equal((await adminDb.doc(`rentals/${digital.sessionId}`).get()).get('customerCI'), 'EMU-FT-DIGITAL');
+  report('Identificación digital requiere cliente y ruta privada preexistente; los comprobantes omiten números de CI');
 
   const finishKey = `ft_${unique()}`;
   await adminDb.doc('inventory/ft-basic-bike').update({ price1Hour: 45, pricePerHour: 45, pricePerDay: 95 });
@@ -313,11 +343,16 @@ try {
     await waitForVite(baseUrl, vite);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
-    await page.goto(`${baseUrl}/admin/free-time`);
+    page.on('request', request => { if (request.url().includes('associateManualRentalCustomer')) console.log('WALK-IN LINK REQUEST:', request.method(), request.url()); });
+    page.on('requestfailed', request => { if (request.url().includes('associateManualRentalCustomer')) console.log('WALK-IN LINK REQUEST FAILED:', request.url(), request.failure()?.errorText); });
+    page.on('response', response => { if (response.url().includes('associateManualRentalCustomer')) console.log('WALK-IN LINK RESPONSE:', response.status(), response.url()); });
+    page.on('console', message => { if (message.type() === 'error') console.log('WALK-IN BROWSER ERROR:', message.text()); });
+    await page.goto(`${baseUrl}/admin/free-time`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.getByPlaceholder('tu@email.com').fill(adminEmail);
     await page.getByPlaceholder('••••••••').fill('EmulatorOnly#123');
     await page.getByRole('button', { name: /Entrar al Sistema/ }).click();
     await page.getByRole('heading', { name: 'Iniciar sesión' }).waitFor({ timeout: 20_000 });
+    await page.getByLabel('Teléfono').fill('+59170000010');
     await page.getByLabel('Bicicleta').selectOption({ label: 'Fixture ft-ui-bike' });
     const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     assert.equal(mobileOverflow, false, 'The 390px interface has no horizontal overflow.');
@@ -363,7 +398,7 @@ try {
       .getByText(/Saldo conocido: Bs 0\.00/).waitFor();
     const uiRental = (await adminDb.collection('rentals').where('productId', '==', 'ft-ui-bike').get()).docs[0];
     const uiCode = String(uiRental.get('reservationCode'));
-    await page.goto(`${baseUrl}/admin/rentals`);
+    await page.goto(`${baseUrl}/admin/rentals`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.getByRole('button', { name: 'Devueltos', exact: true }).click();
     await page.getByPlaceholder('Buscar por cliente, código...').fill(uiCode);
     await page.getByRole('button', { name: `Ver detalles de ${uiCode}`, exact: true }).click();
@@ -371,7 +406,7 @@ try {
     const cashDialog = page.getByRole('dialog').filter({ hasText: `Movimiento de caja · ${uiCode}` });
     await cashDialog.getByText(/Cobrado.*35[.]00/).waitFor();
     await cashDialog.getByText(/Pendiente.*0[.]00/).waitFor();
-    await page.goto(`${baseUrl}/admin/reports`);
+    await page.goto(`${baseUrl}/admin/reports`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.getByRole('heading', { name: 'Cobros por método' }).waitFor({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Todo el historial' }).click();
     const storeFilter = page.locator('select').filter({ has: page.getByRole('option', { name: 'Todas las Sedes' }) });
@@ -385,6 +420,77 @@ try {
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: /Exportar Excel/ }).click();
     assert.match((await download).suggestedFilename(), /\.csv$/i);
+
+    // Exercise the walk-in workflow from Nuevo Alquiler with only a phone number.
+    await seedBike('ft-ui-integrated-bike', 1);
+    await adminDb.doc('inventory/ft-ui-integrated-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
+    page.on('dialog', dialog => dialog.accept());
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${baseUrl}/admin/rentals`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.getByRole('button', { name: 'Nuevo Alquiler' }).click();
+    await page.getByRole('button', { name: /Resumen · 0 producto/ }).click();
+    await page.getByLabel('Duración de alquiler').selectOption('Tiempo Libre');
+    assert.equal(await page.getByLabel('Duración de alquiler').inputValue(), 'Tiempo Libre', 'Free Time duration is selected in the mobile cart.');
+    await page.getByRole('button', { name: 'Volver al catálogo' }).click();
+    assert.equal(await page.getByRole('button', { name: /Resumen · 0 producto/ }).innerText().then(text => text.includes('Liquidar al retorno')), true, 'Free Time selection persists when returning to catalog.');
+    await page.getByLabel('Sucursal de Tiempo Libre').selectOption('Cochabamba');
+    const integratedBikeCard = page.getByTestId('rental-catalog-card-ft-ui-integrated-bike');
+    await integratedBikeCard.getByRole('button', { name: 'Agregar' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, 'Nuevo Alquiler fits a 360px Android viewport.');
+    await page.getByRole('button', { name: /Resumen · 1 producto/ }).click();
+    assert.equal(await page.getByRole('button', { name: 'Pendiente', exact: true }).getAttribute('aria-pressed'), 'true', 'document custody starts pending until staff confirms receipt.');
+    await page.getByRole('button', { name: 'Físico', exact: true }).click();
+    await page.getByRole('button', { name: 'Siguiente' }).click();
+    console.log('WALK-IN STEP 2 UI:', (await page.locator('[role="dialog"]').innerText()).slice(0, 1800));
+    assert.equal(await page.getByLabel('Duración de alquiler').count(), 0, 'The confirmation step no longer renders the catalog duration selector.');
+    assert.equal(await page.getByText('Liquidar al retorno', { exact: true }).count() > 0, true, 'Confirmation recognizes the Free Time session.');
+    await page.screenshot({ path: join(tmpdir(), 'briz-rentals-step2-360x800.png'), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, 'The Free Time customer step has no 360px horizontal overflow.');
+    await page.getByLabel('Teléfono del cliente para Tiempo Libre').fill('+59170000011');
+    await page.getByLabel('Nombre del cliente para Tiempo Libre').fill('Walk-in Emulator');
+    await page.getByRole('button', { name: 'Registrar y entregar' }).click();
+    await page.getByRole('button', { name: 'Registrar después' }).click();
+    const integratedRental = (await adminDb.collection('rentals').where('productId', '==', 'ft-ui-integrated-bike').get()).docs[0];
+    assert.equal(integratedRental.get('customerPhone'), '+59170000011');
+    assert.equal(integratedRental.get('documentCustodyType'), 'physical');
+    await page.getByPlaceholder('Buscar por cliente, código...').fill(String(integratedRental.get('reservationCode')));
+    await page.getByRole('button', { name: 'Completar cliente' }).click();
+    await page.getByRole('button', { name: 'Crear ficha' }).click();
+    await page.getByLabel('Nombre completo del cliente').fill('Walk-in Emulator');
+    await page.getByLabel('Teléfono del cliente').fill('+59170000011');
+    await page.getByLabel('CI del cliente').fill('EMU-FT-11');
+    await page.getByRole('button', { name: 'Registrar ahora' }).click();
+    const customerLinkDialog = page.getByRole('dialog').filter({ hasText: `Alquiler creado · ${integratedRental.get('reservationCode')}` });
+    await customerLinkDialog.waitFor({ state: 'hidden', timeout: 30_000 });
+    const linkedFirestoreDoc = await adminDb.doc(`rentals/${integratedRental.id}`).get();
+    console.log('WALK-IN FIRESTORE AFTER LINK:', JSON.stringify({ status: linkedFirestoreDoc.get('status'), customerName: linkedFirestoreDoc.get('customerName'), customerPending: linkedFirestoreDoc.get('customerPending'), reservationCode: linkedFirestoreDoc.get('reservationCode') }));
+    console.log('WALK-IN PAGE AFTER LINK:', (await page.locator('main').innerText()).slice(-2200));
+    await page.screenshot({ path: join(tmpdir(), 'briz-rentals-after-customer-link.png'), fullPage: true });
+    await page.getByText('Walk-in Emulator', { exact: true }).waitFor({ state: 'visible', timeout: 20_000 });
+    const linkedRentalRow = page.getByRole('button', { name: `Ver detalles de ${integratedRental.get('reservationCode')}` }).locator('xpath=..').locator('xpath=..');
+    if (await linkedRentalRow.getByRole('button', { name: 'Devolver' }).count() !== 1) {
+      console.log('WALK-IN AFTER LINK:', (await page.locator('main').innerText()).slice(-2200));
+      console.log('WALK-IN FIRESTORE STATUS:', JSON.stringify((await adminDb.doc(`rentals/${integratedRental.id}`).get()).data()));
+      await page.screenshot({ path: join(tmpdir(), 'briz-rentals-after-customer-link.png'), fullPage: true });
+    }
+    await linkedRentalRow.getByRole('button', { name: 'Devolver' }).click();
+    await page.getByRole('checkbox', { name: 'Confirmo devolución del documento físico al cliente' }).check();
+    await page.getByRole('button', { name: 'Confirmar Devolución y Cerrar' }).click();
+    await page.getByRole('dialog').filter({ hasText: /Movimiento de caja · TL-/ }).getByLabel('Importe (Bs.)').waitFor();
+    const integratedPayment = page.getByRole('dialog').filter({ hasText: /Movimiento de caja · TL-/ });
+    const totalText = await integratedPayment.locator('p').filter({ hasText: 'Contratado' }).innerText();
+    const integratedTotal = Number(totalText.match(/[0-9]+(?:\.[0-9]{2})/)?.[0]);
+    await integratedPayment.getByLabel('Importe (Bs.)').fill(integratedTotal.toFixed(2));
+    await integratedPayment.getByLabel('Método').selectOption('QR');
+    await integratedPayment.getByText('Confirmo que el pago QR/transferencia fue recibido.').click();
+    await integratedPayment.getByRole('button', { name: 'Guardar movimiento' }).click();
+    await page.getByRole('heading', { name: 'Comprobante · Tiempo Libre' }).waitFor({ timeout: 20_000 });
+    const integratedDoc = await adminDb.doc(integratedRental.ref.path).get();
+    assert.equal(integratedDoc.get('paymentStatus'), 'paid');
+    assert.equal(integratedDoc.get('documentCustodyStatus'), 'returned');
+    assert.equal(integratedDoc.get('customerPending'), false);
+    assert.ok(integratedDoc.get('customerId'));
+    report('Playwright Nuevo Alquiler → Tiempo Libre → teléfono/custodia → devolución/liquidación → QR → comprobante');
     report('Responsive Playwright 390x844 and 1280x900: inicio, cronómetro, devolución, abono QR y saldo verificados');
   } finally {
     if (browser) await browser.close();

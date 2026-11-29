@@ -1338,7 +1338,7 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
     const { uid } = requireAuth(request, true);
     if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Solicitud inválida.');
     const reservationCode = cleanString(request.data.reservationCode, 80);
-    if (!reservationCode || !/^BRIZ-[0-9]{4}-[0-9]{4,}$/.test(reservationCode)) {
+    if (!reservationCode || !(/^(BRIZ-[0-9]{4}-[0-9]{4,}|TL-[0-9]{4}-[A-Z0-9]{10})$/i.test(reservationCode))) {
         throw new HttpsError('invalid-argument', 'Código de operación inválido.');
     }
     const customerInput = exactObject(request.data.customer) ? request.data.customer : null;
@@ -1359,7 +1359,8 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
         if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))) {
             throw new HttpsError('permission-denied', 'No tienes permiso para asociar clientes a alquileres.');
         }
-        if (rentalSnap.empty || rentalSnap.docs.some((rental) => rental.data().customerPending !== true || rental.data().source !== 'manual')) {
+        if (rentalSnap.empty || rentalSnap.docs.some((rental) => rental.data().customerPending !== true
+            || !(rental.data().source === 'manual' || rental.data().freeTimeMode === true))) {
             throw new HttpsError('failed-precondition', 'La operación no existe o ya tiene cliente asociado.');
         }
         if (createCustomer) {
@@ -1368,6 +1369,11 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
             throw new HttpsError('not-found', 'No se encontró el cliente seleccionado.');
         }
         const profile: Record<string, unknown> = createCustomer ? customerProfile! : customerSnap.data()!;
+        const quickPhones = rentalSnap.docs.map((rental) => String(rental.data().customerPhone || '').replace(/\D/g, '')).filter(Boolean);
+        const linkedPhone = String(profile.phone || '').replace(/\D/g, '');
+        if (quickPhones.some((phone) => phone !== linkedPhone)) {
+            throw new HttpsError('failed-precondition', 'El teléfono no coincide con el registrado en la sesión. Verifica el cliente antes de asociarlo.');
+        }
         const customerStore = createCustomer && role.role === 'manager' && role.store !== 'all'
             ? String(role.store)
             : String(profile.store || '');
@@ -1396,6 +1402,7 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
             customerCI: cleanString(profile.ci, 40),
             customerEmail: cleanString(profile.email, 200).toLowerCase(),
             customerPending: false,
+            customerNamePending: FieldValue.delete(),
             customerLinkedBy: uid,
             customerLinkedAt: now,
             updatedAt: now.toDate().toISOString(),
@@ -1608,23 +1615,38 @@ type FreeTimeStartInput = {
     store: string;
     wheelSize?: string;
     customerId?: string;
+    quickPhone?: string;
+    customerName?: string;
+    documentCustodyType: 'physical' | 'digital' | 'pending';
+    documentCustodyNote?: string;
 };
 
 function validateFreeTimeStart(data: unknown): FreeTimeStartInput {
-    const allowed = new Set(['idempotencyKey', 'itemId', 'store', 'wheelSize', 'customerId']);
+    const allowed = new Set(['idempotencyKey', 'itemId', 'store', 'wheelSize', 'customerId', 'quickPhone', 'customerName', 'documentCustodyType', 'documentCustodyNote']);
     if (!exactObject(data) || Object.keys(data).some((key) => !allowed.has(key))) throw new HttpsError('invalid-argument', 'Los datos de inicio no son válidos.');
     const idempotencyKey = cleanString(data.idempotencyKey, 100);
     const itemId = cleanString(data.itemId, 150);
     const store = cleanString(data.store, 80);
     const wheelSize = cleanString(data.wheelSize, 20);
     const customerId = cleanString(data.customerId, 150);
+    const quickPhone = cleanString(data.quickPhone, 40);
+    const customerName = cleanString(data.customerName, 120);
+    const documentCustodyType = data.documentCustodyType === undefined ? 'pending' : String(data.documentCustodyType);
+    const documentCustodyNote = cleanString(data.documentCustodyNote, 240);
+    const phoneDigits = quickPhone.replace(/\D/g, '');
     if (!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey) || !itemId || itemId.includes('/')
         || !store || store.toLowerCase() === 'all' || store.includes('/')
         || (data.wheelSize !== undefined && !wheelSize)
-        || (data.customerId !== undefined && (!customerId || customerId.includes('/')))) {
+        || (data.customerId !== undefined && (!customerId || customerId.includes('/')))
+        || !['physical', 'digital', 'pending'].includes(documentCustodyType)
+        || (quickPhone && (phoneDigits.length < 7 || phoneDigits.length > 15))
+        || (customerName && customerName.length < 2)
+        || (documentCustodyNote && /\d{5,}/.test(documentCustodyNote))
+        || (documentCustodyType === 'digital' && !customerId)) {
         throw new HttpsError('invalid-argument', 'Selecciona una bicicleta, sucursal e identificador de operación válidos.');
     }
-    return { idempotencyKey, itemId, store, ...(wheelSize ? { wheelSize } : {}), ...(customerId ? { customerId } : {}) };
+    if (!customerId && !quickPhone) throw new HttpsError('invalid-argument', 'Registra un teléfono o vincula un cliente antes de entregar la bicicleta.');
+    return { idempotencyKey, itemId, store, documentCustodyType: documentCustodyType as FreeTimeStartInput['documentCustodyType'], ...(wheelSize ? { wheelSize } : {}), ...(customerId ? { customerId } : {}), ...(quickPhone ? { quickPhone } : {}), ...(customerName ? { customerName } : {}), ...(documentCustodyNote ? { documentCustodyNote } : {}) };
 }
 
 function isFreeTimeRequestPending(rental: DocumentData, nowMs: number): boolean {
@@ -1648,8 +1670,9 @@ function freeTimeRentalView(snapshot: QueryDocumentSnapshot<DocumentData>): Reco
         productName: rental.productNameSnapshot || rental.productName,
         store: rental.store,
         wheelSize: rental.selectedWheelSize || null,
-        customerName: rental.customerName || 'Cliente pendiente',
+        customerName: rental.customerNamePending || rental.customerName || 'Cliente pendiente',
         customerId: rental.customerId || null,
+        customerPhone: cleanString(rental.customerPhone, 40),
         startedAt: rental.freeTimeStartedAt || rental.deliveredAt || null,
         startedAtMs: Number(rental.startTimestamp) || null,
         closedAt: rental.freeTimeClosedAt || rental.returnedAt || null,
@@ -1663,6 +1686,8 @@ function freeTimeRentalView(snapshot: QueryDocumentSnapshot<DocumentData>): Reco
         paymentStatus: rental.paymentStatus || 'unpaid',
         pricingStatus: rental.freeTimePricing?.status || null,
         tariffSnapshot: rental.freeTimePricing?.tariffSnapshot || null,
+        documentCustodyType: rental.documentCustodyType || 'pending',
+        documentCustodyStatus: rental.documentCustodyStatus || 'pending',
     };
 }
 
@@ -1678,7 +1703,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
     const rentalRef = db.collection('rentals').doc();
     const auditRef = db.doc(`freeTimeEvents/start_${rentalRef.id}`);
     const lockRef = db.doc(`_availabilityLocks/${resourceKey({ itemId: input.itemId, wheelSize: input.wheelSize, quantity: 1 })}`);
-    const requestFingerprint = digest(JSON.stringify({ itemId: input.itemId, store: input.store, wheelSize: input.wheelSize || '', customerId: input.customerId || '' }));
+    const requestFingerprint = digest(JSON.stringify({ itemId: input.itemId, store: input.store, wheelSize: input.wheelSize || '', customerId: input.customerId || '', quickPhone: input.quickPhone || '', customerName: input.customerName || '', documentCustodyType: input.documentCustodyType, documentCustodyNote: input.documentCustodyNote || '' }));
 
     return db.runTransaction(async (tx) => {
         const [roleSnap, itemSnap, requestSnap, rentalsSnap, inventorySnap, combosSnap, lockSnap, customerSnap] = await Promise.all([
@@ -1703,6 +1728,10 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
         if (customerRef && (!customerSnap?.exists || !customerSnap.data())) throw new HttpsError('not-found', 'No se encontró el cliente seleccionado.');
         const customer = customerSnap?.data() || {};
         if (customerRef && role?.role === 'manager' && role.store !== 'all' && customer.store !== role.store) throw new HttpsError('permission-denied', 'El cliente pertenece a otra sucursal.');
+        if (input.customerId && input.documentCustodyType === 'digital'
+            && ![customer.documentoPath, customer.documentoUrl, customer.documentFrontPath, customer.documentFrontUrl].some((value) => typeof value === 'string' && value.trim())) {
+            throw new HttpsError('failed-precondition', 'Para registrar identificación digital, primero carga el archivo en el espacio privado del cliente.');
+        }
 
         const currentStock = stockFor(item, input.wheelSize);
         if (currentStock < 1) throw new HttpsError('failed-precondition', 'No hay una bicicleta disponible en esa sucursal y aro.');
@@ -1741,8 +1770,12 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
             duration: 'Tiempo Libre', startTimestamp: nowMs, endTimestamp: Number.MAX_SAFE_INTEGER,
             freeTimeStartedAt: startedAt, freeTimeStartedBy: uid, freeTimeStartedByLabel: actorLabel,
             customerId: input.customerId || '', customerName: input.customerId ? cleanString(customer.name, 120) : 'Cliente pendiente',
-            customerPhone: input.customerId ? cleanString(customer.phone, 40) : '', customerCI: input.customerId ? cleanString(customer.ci, 40) : '',
+            customerPhone: input.customerId ? cleanString(customer.phone, 40) : input.quickPhone || '', customerCI: input.customerId ? cleanString(customer.ci, 40) : '',
+            ...(input.customerName && !input.customerId ? { customerNamePending: input.customerName } : {}),
             customerPending: !input.customerId, status: 'delivered', deliveredAt: startedAt, stockDeducted: true,
+            documentCustodyType: input.documentCustodyType,
+            documentCustodyStatus: input.documentCustodyType === 'physical' ? 'held' : input.documentCustodyType === 'digital' ? 'verified' : 'pending',
+            ...(input.documentCustodyNote ? { documentCustodyNote: input.documentCustodyNote } : {}),
             freeTimePricing: {
                 status: hourlyRateSnapshot ? 'awaiting_return' : 'rate_unavailable', currency: 'BOB',
                 ...(hourlyRateSnapshot ? { hourlyRateSnapshot } : {}),
@@ -1757,7 +1790,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
             store: input.store, total: 0, amountPaid: 0, paymentStatus: 'unpaid', paymentMethod: 'Sin especificar',
             notes: 'Tiempo Libre — sesión operativa sin liquidación monetaria en esta fase.',
             createdAt: startedAt, createdDate: startedAt, updatedAt: startedAt, lastUpdatedBy: uid,
-            auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt }],
+            auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt, documentCustodyType: input.documentCustodyType }],
         };
         tx.update(itemRef, item.hasWheelSizes ? { wheelSizes: nextItem.wheelSizes } : { stock: nextItem.stock });
         tx.create(rentalRef, rental);
@@ -1789,17 +1822,19 @@ export const listFreeTimeRentals = onCall(callable(), async (request) => {
 export const finishFreeTimeRental = onCall(callable(), async (request) => {
     requireFreeTimeRuntime();
     const { uid } = requireAuth(request);
-    if (!exactObject(request.data) || Object.keys(request.data).some((key) => !['sessionId', 'idempotencyKey', 'damaged', 'conditionNotes'].includes(key))) throw new HttpsError('invalid-argument', 'Los datos de devolución no son válidos.');
+    if (!exactObject(request.data) || Object.keys(request.data).some((key) => !['sessionId', 'idempotencyKey', 'damaged', 'conditionNotes', 'documentReturned'].includes(key))) throw new HttpsError('invalid-argument', 'Los datos de devolución no son válidos.');
     const sessionId = cleanString(request.data.sessionId, 150);
     const idempotencyKey = cleanString(request.data.idempotencyKey, 100);
     const damaged = request.data.damaged === true;
     const conditionNotes = cleanString(request.data.conditionNotes, 500);
+    const documentReturned = request.data.documentReturned === true;
     if (!sessionId || sessionId.includes('/') || !/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)
-        || (request.data.damaged !== undefined && typeof request.data.damaged !== 'boolean')) throw new HttpsError('invalid-argument', 'Selecciona una sesión e identificador de devolución válidos.');
+        || (request.data.damaged !== undefined && typeof request.data.damaged !== 'boolean')
+        || (request.data.documentReturned !== undefined && typeof request.data.documentReturned !== 'boolean')) throw new HttpsError('invalid-argument', 'Selecciona una sesión e identificador de devolución válidos.');
     const roleRef = db.doc(`adminUsers/${uid}`);
     const rentalRef = db.doc(`rentals/${sessionId}`);
     const requestRef = db.doc(`_freeTimeRequests/${digest(`${uid}:${idempotencyKey}`)}`);
-    const requestFingerprint = digest(JSON.stringify({ sessionId, damaged, conditionNotes }));
+    const requestFingerprint = digest(JSON.stringify({ sessionId, damaged, conditionNotes, documentReturned }));
 
     return db.runTransaction(async (tx) => {
         const [roleSnap, rentalSnap, requestSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(requestRef)]);
@@ -1886,6 +1921,10 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
             damagedOnReturn: damaged, damagedUnits: damaged ? 1 : 0, stockDeducted: false,
             updatedAt: closedAtIso, lastUpdatedBy: uid,
             ...(conditionNotes ? { returnConditionNotes: conditionNotes } : {}),
+            ...(rental.documentCustodyType === 'physical' ? {
+                documentCustodyStatus: documentReturned ? 'returned' : 'held',
+                documentCustodyHistory: [...(Array.isArray(rental.documentCustodyHistory) ? rental.documentCustodyHistory : []), { action: documentReturned ? 'physical_document_returned' : 'physical_document_retained', actorUid: uid, at: closedAtIso, store: rental.store }].slice(-20),
+            } : {}),
             auditLog: [...auditLog, { action: 'free_time_finish', actorUid: uid, actorLabel, store: rental.store, at: closedAtIso, damaged, elapsedMilliseconds }],
             freeTimePricing: finalPricing,
             freeTimePayment: {
@@ -1902,7 +1941,69 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
         tx.set(lockRef, { revision: (Number(lockSnap.data()?.revision) || 0) + 1, updatedAt: closedAt });
         tx.create(eventRef, { sessionId, action: 'finish', actorUid: uid, store: rental.store, at: closedAt, itemId, wheelSize: wheelSize || null, damaged, elapsedMilliseconds, elapsedSeconds, conditionNotes, pricing: finalPricing });
         tx.create(requestRef, { sessionId, requestFingerprint, actorUid: uid, createdAt: closedAt, elapsedMilliseconds, pricing: finalPricing });
-        return { duplicate: false, elapsedMilliseconds, elapsedSeconds, closedAt: closedAtIso, pricing: finalPricing };
+        return { duplicate: false, elapsedMilliseconds, elapsedSeconds, closedAt: closedAtIso, total: settledTotal ?? 0, pricing: finalPricing };
+    });
+});
+
+/** Explicit, audited changes to private identity-document custody after delivery. */
+export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) => {
+    requireFreeTimeRuntime();
+    const { uid } = requireAuth(request);
+    if (!exactObject(request.data) || Object.keys(request.data).some((key) => !['sessionId', 'status', 'idempotencyKey'].includes(key))) {
+        throw new HttpsError('invalid-argument', 'Los datos de custodia no son válidos.');
+    }
+    const sessionId = cleanString(request.data.sessionId, 150);
+    const status = String(request.data.status);
+    const idempotencyKey = cleanString(request.data.idempotencyKey, 100);
+    if (!sessionId || sessionId.includes('/') || !['held', 'returned', 'verified', 'pending'].includes(status)
+        || !/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) {
+        throw new HttpsError('invalid-argument', 'Selecciona un estado de documento e identificador válidos.');
+    }
+    const rentalRef = db.doc(`rentals/${sessionId}`);
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const requestRef = db.doc(`_freeTimeRequests/${digest(`${uid}:${idempotencyKey}`)}`);
+    const fingerprint = digest(JSON.stringify({ sessionId, status }));
+    return db.runTransaction(async (tx) => {
+        const [roleSnap, rentalSnap, requestSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(requestRef)]);
+        const role = roleSnap.data();
+        requireRentalAdmin(role);
+        if (!rentalSnap.exists || rentalSnap.get('freeTimeMode') !== true) throw new HttpsError('not-found', 'No se encontró la sesión Tiempo Libre.');
+        const rental = rentalSnap.data()!;
+        if (role?.role === 'manager' && role.store !== 'all' && rental.store !== role.store) throw new HttpsError('permission-denied', 'La sesión pertenece a otra sucursal.');
+        if (requestSnap.exists) {
+            if (requestSnap.get('requestFingerprint') !== fingerprint) throw new HttpsError('already-exists', 'La clave ya se usó para otro cambio de custodia.');
+            return { duplicate: true, status: rental.documentCustodyStatus || 'pending' };
+        }
+        const currentType = String(rental.documentCustodyType || 'pending');
+        if ((status === 'held' || status === 'returned') && !['physical', 'pending'].includes(currentType)
+            || status === 'verified' && !['digital', 'pending'].includes(currentType)
+            || status === 'pending' && currentType !== 'pending') {
+            throw new HttpsError('failed-precondition', 'El estado solicitado no corresponde al tipo de documento registrado.');
+        }
+        if (status === 'verified') {
+            const customerId = cleanString(rental.customerId, 150);
+            const customerRef = customerId ? db.doc(`customers/${customerId}`) : null;
+            if (!customerRef) throw new HttpsError('failed-precondition', 'La identificación digital requiere un cliente vinculado.');
+            const customerSnap = await tx.get(customerRef);
+            const customer = customerSnap.data() || {};
+            if (!customerSnap.exists || ![customer.documentoPath, customer.documentoUrl, customer.documentFrontPath, customer.documentFrontUrl].some((value) => typeof value === 'string' && value.trim())) {
+                throw new HttpsError('failed-precondition', 'No hay un archivo de identificación en el espacio privado del cliente.');
+            }
+        }
+        const now = Timestamp.now();
+        const at = now.toDate().toISOString();
+        const history = Array.isArray(rental.documentCustodyHistory) ? rental.documentCustodyHistory : [];
+        const auditLog = Array.isArray(rental.auditLog) ? rental.auditLog.slice(-49) : [];
+        const actorLabel = cleanString(role?.name, 120) || uid;
+        tx.update(rentalRef, {
+            documentCustodyStatus: status,
+            documentCustodyType: status === 'held' || status === 'returned' ? 'physical' : status === 'verified' ? 'digital' : 'pending',
+            documentCustodyHistory: [...history, { action: `document_custody_${status}`, actorUid: uid, actorLabel, store: rental.store, at }].slice(-20),
+            updatedAt: at, lastUpdatedBy: uid,
+            auditLog: [...auditLog, { action: `document_custody_${status}`, actorUid: uid, actorLabel, store: rental.store, at }],
+        });
+        tx.create(requestRef, { sessionId, status, requestFingerprint: fingerprint, actorUid: uid, createdAt: now });
+        return { duplicate: false, status };
     });
 });
 
