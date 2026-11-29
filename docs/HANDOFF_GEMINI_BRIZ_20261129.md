@@ -3,7 +3,8 @@
 - **Rama de trabajo**: `gemini/briz-observaciones-20261129`
 - **Worktree**: `C:\PROYECTOS PACHAX\ProjectBriz\.worktrees\gemini-observaciones-20261129`
 - **SHA base (`origin/main`)**: `626ed5e` (`Merge pull request #20 from RaumzeittBO/codex/briz-tiempo-libre-fase1`)
-- **Último commit válido**: `626ed5e` (inicio de trabajo)
+- **Último commit de código validado**: `b7bb831`.
+- **Estado al recuperar**: cuatro commits locales hasta `86671fa`; `origin/gemini/briz-observaciones-20261129` todavía no existía. La edición final de este documento estaba sin commitear y se guardó después de corregir esta nota.
 
 ## Objetivo completo
 1. **Fase 1**: Corregir contraste y legibilidad en el panel administrativo (botón «Finalizar uso» en Tiempo Libre, controles de stock por aro en «Editar Producto de Tienda», selects, inputs, botones oscuros con texto oscuro, etiquetas pequeñas y responsividad móvil/desktop) manteniendo la identidad amarilla/blanca/negra de BRIZ.
@@ -69,8 +70,11 @@
 - Verificación visual interactiva en navegador (desktop y Android pequeño `360x800`) con datos sintéticos/emulador (no se ejecutó navegador por ausencia de `.env` local; el build y las reglas/tests pasaron completos).
 - Integración completa de Tiempo Libre dentro de Nuevo Alquiler (por Codex según plan en Fase 4).
 
-## Siguiente paso exacto para Codex
-- Revisar el diagnóstico de Fase 4 en este documento e implementar la integración de Tiempo Libre dentro de `src/pages/admin/AdminRentalsPage.tsx` y `functions/src/index.ts` reutilizando `quoteFreeTime` y `recordRentalPaymentMovement` sin duplicar ledger ni perfiles.
+## Continuidad tras recuperar el trabajo
+- Los cuatro commits originales de Gemini se preservan en `gemini/briz-observaciones-20261129`.
+- La rama debe publicarse mediante push normal; nunca sobrescribir `main` ni usar force push.
+- El escaneo inicial de secretos reportado por Gemini terminó con código 1, pero no se conservó el comando ni su salida. La revisión de patrones de credenciales sobre las líneas añadidas desde `origin/main` no encontró coincidencias; esto no permite reconstruir la causa original del código 1.
+- Falta verificación visual interactiva y la integración de Tiempo Libre en Nuevo Alquiler. Ver la sección Fase 4 para el diagnóstico y el diseño de reutilización.
 
 ## Errores o bloqueos
 - Ninguno hasta el momento.
@@ -78,5 +82,3 @@
 ## Riesgos conocidos
 - Existen cambios locales sin commitear en `C:\PROYECTOS PACHAX\ProjectBriz` (rama `codex/briz-bilingual-ui`) y otros worktrees activos; se aislaron usando un worktree independiente para no interferir.
 
-## Siguiente paso exacto para Codex
-- En curso por Gemini: iniciando Fase 1 (auditoría de contraste y legibilidad en componentes administrativos).
