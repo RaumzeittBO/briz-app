@@ -480,7 +480,7 @@ export default function AdminShopPage() {
                             updateDraft({ category: trimmed });
                           }
                         }}
-                        className="text-[9px] font-black uppercase text-brand-yellow hover:underline cursor-pointer"
+                        className="text-xs font-black uppercase text-amber-800 hover:text-amber-950 hover:underline cursor-pointer"
                       >
                         + Crear Categoría
                       </button>
@@ -489,12 +489,12 @@ export default function AdminShopPage() {
                       value={editItem.category || ''} 
                       onValueChange={(val) => updateDraft({ category: val })}
                     >
-                      <SelectTrigger className="h-12 bg-black/40 border-white/10 rounded-xl text-white">
+                      <SelectTrigger className="h-12 bg-white border-brand-charcoal/20 rounded-xl text-brand-charcoal font-bold focus:ring-2 focus:ring-brand-yellow">
                         <SelectValue placeholder="Seleccione una categoría" />
                       </SelectTrigger>
-                      <SelectContent className="bg-brand-charcoal border-white/10 text-white">
+                      <SelectContent className="bg-white border-brand-charcoal/15 text-brand-charcoal shadow-xl">
                         {availableShopCategories.map((cat) => (
-                          <SelectItem key={cat} value={cat} className="focus:bg-white/5 focus:text-white cursor-pointer">
+                          <SelectItem key={cat} value={cat} className="focus:bg-brand-yellow/25 focus:text-brand-charcoal font-medium cursor-pointer">
                             {cat}
                           </SelectItem>
                         ))}
@@ -534,47 +534,49 @@ export default function AdminShopPage() {
               <div className="p-6 space-y-5">
                 {/* BIKE: Wheel sizes */}
                 {modal.type === 'bike' && (
-                  <div className="bg-white/5 p-4 rounded-xl border border-white/5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-2">
-                        <Bike className="w-4 h-4 text-brand-yellow/60"/> Stock por Aro
+                  <div className="bg-[#FFF9E8] p-4 rounded-xl border border-brand-charcoal/15 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-black text-brand-charcoal uppercase tracking-wider flex items-center gap-2">
+                        <Bike className="w-4 h-4 text-amber-700"/> Stock por Aro
                       </h4>
-                      <Button type="button" onClick={addWheelSize} className="bg-brand-yellow text-brand-black font-black h-8 px-3 text-xs rounded-lg">
-                        <Plus className="w-3 h-3 mr-1"/> Agregar Aro
+                      <Button type="button" onClick={addWheelSize} className="bg-brand-yellow text-brand-black font-black h-9 px-3 text-xs rounded-lg hover:bg-yellow-300">
+                        <Plus className="w-3.5 h-3.5 mr-1"/> Agregar Aro
                       </Button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {(editItem.wheelSizes||[]).map((ws:EditableWheelSize, idx:number)=>(
-                        <div key={idx} className="flex gap-2 items-center bg-black/45 p-2 border border-white/5 rounded-xl">
+                        <div key={idx} className="flex gap-2 items-center bg-white p-2 border border-brand-charcoal/15 rounded-xl shadow-xs">
                           <Select 
                             value={ws.size} 
                             onValueChange={(val)=>updateWheelSize(idx, 'size', val)}
                           >
-                            <SelectTrigger className="w-20 h-9 bg-black/60 border-white/10 rounded-lg text-xs text-white">
+                            <SelectTrigger aria-label={`Aro fila ${idx + 1}`} className="w-24 h-10 bg-white border-brand-charcoal/20 rounded-lg text-sm font-bold text-brand-charcoal focus:ring-2 focus:ring-brand-yellow">
                               <SelectValue placeholder="Aro" />
                             </SelectTrigger>
-                            <SelectContent className="bg-brand-charcoal border-white/10 text-white">
+                            <SelectContent className="bg-white border-brand-charcoal/15 text-brand-charcoal shadow-xl">
                               {WHEEL_OPTIONS.map(opt => (
-                                <SelectItem key={opt} value={opt} className="focus:bg-white/5 text-xs">{opt}</SelectItem>
+                                <SelectItem key={opt} value={opt} className="focus:bg-brand-yellow/25 focus:text-brand-charcoal font-bold text-sm">{opt}</SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
                           <Input 
                             type="number" 
                             min={0}
+                            aria-label={`Stock aro ${ws.size}`}
                             placeholder="Stock"
                             value={toEditableNumber(ws.stock)}
                             onChange={e=>updateWheelSize(idx, 'stock', e.target.value===''? '': Number(e.target.value))}
-                            className="bg-black/60 border-white/10 h-9 rounded-lg text-xs text-white flex-1"
+                            className="bg-white border-brand-charcoal/20 h-10 rounded-lg text-sm font-bold text-brand-charcoal flex-1 focus-visible:ring-2 focus-visible:ring-brand-yellow"
                           />
                           <Button 
                             type="button" 
                             variant="ghost" 
                             size="icon" 
+                            aria-label={`Eliminar aro ${ws.size}`}
                             onClick={()=>removeWheelSize(idx)}
-                            className="w-8 h-8 rounded-lg text-red-400 hover:text-red-300 hover:bg-red-500/10"
+                            className="w-9 h-9 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-100"
                           >
-                            <X className="w-3.5 h-3.5"/>
+                            <X className="w-4 h-4"/>
                           </Button>
                         </div>
                       ))}
@@ -810,7 +812,7 @@ export default function AdminShopPage() {
                         <Input
                           value={editingVal}
                           onChange={e => setEditingVal(e.target.value)}
-                          className="bg-black/60 border-white/10 h-8 text-xs rounded-lg text-white flex-1 focus:ring-brand-yellow/50"
+                          className="bg-white border-brand-charcoal/20 h-9 text-xs font-bold rounded-lg text-brand-charcoal flex-1 focus:ring-2 focus:ring-brand-yellow"
                           autoFocus
                           onKeyDown={async e => {
                             if (e.key === 'Enter') {

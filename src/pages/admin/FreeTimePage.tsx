@@ -264,7 +264,7 @@ export default function FreeTimePage() {
                     <p className="mt-1 text-xs text-stone-600">{session.reservationCode} · {session.store}{session.wheelSize ? ` · Aro ${session.wheelSize}` : ''}</p><p className="text-xs text-stone-500">{session.customerName} · Inició {new Date(session.startedAt).toLocaleString('es-BO')}</p>
                     <p className="mt-2 font-mono text-lg font-black tabular-nums text-stone-950">{formatElapsed(elapsed)}</p>
                   </div>
-                  <Button onClick={() => { setFinishTarget(session); setDamaged(false); setConditionNotes(''); }} className="min-h-11 shrink-0 bg-stone-900 font-bold text-white hover:bg-stone-700"><RotateCcw className="mr-2 h-4 w-4" />Finalizar uso</Button>
+                  <Button onClick={() => { setFinishTarget(session); setDamaged(false); setConditionNotes(''); }} className="min-h-11 shrink-0 bg-stone-900 font-bold text-white hover:bg-stone-800 focus-visible:ring-2 focus-visible:ring-brand-yellow"><RotateCcw className="mr-2 h-4 w-4" />Finalizar uso</Button>
                 </div>
               </article>;
             })}</div>}
@@ -286,10 +286,12 @@ export default function FreeTimePage() {
           {session.pricingStatus === 'excess_review' && <p className="text-sm text-amber-800">El tiempo superior a ocho horas queda pendiente de revisión.</p>}
           {['incompatible_rates', 'rate_unavailable'].includes(session.pricingStatus ?? '') && <p className="text-sm text-amber-800">Cobro bloqueado. Revisa las tarifas del modelo.</p>}
           <ul className="text-sm" aria-label="Movimientos registrados">{rentalPaymentMovements.filter(m => m.reservationCode === session.reservationCode).map(m => <li key={m.id}>{m.type} · {m.method} · Bs {Number(m.amount).toFixed(2)}</li>)}</ul>
-          <Button variant="outline" onClick={() => setReceiptId(session.id)}>Ver comprobante</Button>
-          {session.total > session.amountPaid && ['settled', 'excess_review'].includes(session.pricingStatus ?? '') && <Button onClick={() => {
-            setPaymentSession(session.id); setPaymentAmount(''); setPaymentMethod('Efectivo'); setPaymentConfirmed(false);
-          }}>Registrar abono</Button>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="outline" className="min-h-10 border-stone-300 text-stone-900 hover:bg-brand-yellow" onClick={() => setReceiptId(session.id)}>Ver comprobante</Button>
+            {session.total > session.amountPaid && ['settled', 'excess_review'].includes(session.pricingStatus ?? '') && <Button className="min-h-10 bg-brand-yellow font-black text-stone-950 hover:bg-yellow-300" onClick={() => {
+              setPaymentSession(session.id); setPaymentAmount(''); setPaymentMethod('Efectivo'); setPaymentConfirmed(false);
+            }}>Registrar abono</Button>}
+          </div>
           </details>)}</div>}
       </CardContent></Card>
       {receipt && <Card><CardContent className="space-y-3 p-4">
@@ -309,14 +311,20 @@ export default function FreeTimePage() {
         </section>
         <div className="flex gap-2"><Button onClick={() => window.print()}>Imprimir comprobante</Button><Button variant="outline" onClick={() => setReceiptId(null)}>Cerrar comprobante</Button></div>
       </CardContent></Card>}
-      {paymentTarget && <Card><CardContent className="space-y-3 p-4">
-        <h2 className="font-bold">Abono · {paymentTarget.reservationCode}</h2>
-        <label className="block">Importe en Bs <input className="block rounded border p-2" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} disabled={paymentBusy} /></label>
-        <label className="block">Método <select className="block rounded border p-2" value={paymentMethod} onChange={e => { setPaymentMethod(e.target.value as RecordRentalPaymentMovementInput['method']); setPaymentConfirmed(false); }} disabled={paymentBusy}>
-          <option>Efectivo</option><option>QR</option><option>Transferencia</option>
-        </select></label>
-        {paymentMethod !== 'Efectivo' && <label className="block"><input type="checkbox" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} disabled={paymentBusy} /> Confirmo que recibí el pago</label>}
-        <div className="flex gap-2"><Button onClick={() => void recordPayment()} disabled={paymentBusy || Number(paymentAmount) <= 0 || (paymentMethod !== 'Efectivo' && !paymentConfirmed)}>Guardar abono</Button><Button variant="outline" onClick={() => setPaymentSession(null)} disabled={paymentBusy}>Cerrar</Button></div>
+      {paymentTarget && <Card className="border-amber-300 bg-amber-50"><CardContent className="space-y-4 p-4 sm:p-6">
+        <h2 className="text-lg font-black text-stone-950">Abono · {paymentTarget.reservationCode}</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm font-bold text-stone-800">Importe en Bs
+            <input className="mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-stone-950" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} disabled={paymentBusy} />
+          </label>
+          <label className="block text-sm font-bold text-stone-800">Método
+            <select className="mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-white px-3 text-stone-950" value={paymentMethod} onChange={e => { setPaymentMethod(e.target.value as RecordRentalPaymentMovementInput['method']); setPaymentConfirmed(false); }} disabled={paymentBusy}>
+              <option>Efectivo</option><option>QR</option><option>Transferencia</option>
+            </select>
+          </label>
+        </div>
+        {paymentMethod !== 'Efectivo' && <label className="flex min-h-11 items-center gap-3 rounded-xl bg-white px-3 text-sm font-bold text-stone-800"><input type="checkbox" className="h-5 w-5 accent-amber-600" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} disabled={paymentBusy} /> Confirmo que recibí el pago</label>}
+        <div className="flex flex-wrap gap-2"><Button className="min-h-11 bg-brand-yellow font-black text-stone-950 hover:bg-yellow-300" onClick={() => void recordPayment()} disabled={paymentBusy || Number(paymentAmount) <= 0 || (paymentMethod !== 'Efectivo' && !paymentConfirmed)}>Guardar abono</Button><Button variant="outline" className="min-h-11 border-stone-300 text-stone-900" onClick={() => setPaymentSession(null)} disabled={paymentBusy}>Cerrar</Button></div>
       </CardContent></Card>}
       <p className="flex items-start gap-2 text-xs text-stone-500"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Si se interrumpe el registro de un abono, reintenta con el mismo alquiler, importe y método.</p>
     </main>
