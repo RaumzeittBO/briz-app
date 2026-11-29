@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Bike, ChevronRight, ChevronLeft, ShoppingCart, ShoppingBag, Image as ImageIcon } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
