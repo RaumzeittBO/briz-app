@@ -15,12 +15,12 @@
 
 ## Cambios terminados
 - Creación de worktree aislado `.worktrees/gemini-observaciones-20261129` desde `origin/main` (`626ed5e`) preservando intactos los cambios locales previos en el repositorio principal.
-- **Fase 1 (Contraste y legibilidad admin)**:
+- **Fase 1 (Contraste y legibilidad admin)** (`672a289`):
   - Causa raíz detectada en `src/index.css`: `.admin-light-theme main [class*="text-white"]` forzaba `color: #203253 !important` incluso sobre botones/badges sólidos oscuros o semánticos (`bg-stone-900`, `bg-red-500`, etc.) y no cubría `bg-black/35` ni `bg-black/45`, además de dejar `<option className="bg-brand-charcoal">` con fondos oscuros en selects nativos.
-  - Corregido en `src/index.css` preservando `#ffffff` en botones/badges con fondos sólidos oscuros o semánticos, mejorando contraste de `text-white/` a `0.72`, y forzando fondo blanco y texto `#203253` en `<select> option` dentro de `.admin-light-theme main`.
-  - Corregido en `src/pages/admin/AdminShopPage.tsx` los controles de "Stock por Aro" (`bg-white`, bordes y texto `brand-charcoal`, `SelectContent` blanco con foco amarillo), selector de categoría, botón `+ Crear Categoría` (`text-amber-800`) y entrada de renombrado de categoría.
-  - Corregido en `src/pages/admin/InventoryPage.tsx` la entrada de renombrado de categoría (`bg-white text-brand-charcoal`).
-  - Mejorado en `src/pages/admin/FreeTimePage.tsx` el contraste y accesibilidad del botón «Finalizar uso», botones del historial (`Ver comprobante`, `Registrar abono`) y formulario de abono (inputs/selects con `min-h-11` para Android y desktop).
+  - Corregido en `src/index.css`, `src/pages/admin/AdminShopPage.tsx`, `src/pages/admin/InventoryPage.tsx` y `src/pages/admin/FreeTimePage.tsx`.
+- **Fase 2 (Flechas izquierda/derecha en carruseles públicos)**:
+  - Creado componente y hook reutilizable `src/components/common/CarouselArrows.tsx` (`useCarouselNavigation` + `CarouselArrows`) con detección dinámica de bordes (`canScrollLeft`, `canScrollRight`) vía `onScroll`, montaje y `resize`, botones accesibles por teclado (`aria-label` ES/EN, `disabled`, `tabIndex`), visibles en desktop y táctiles sin hover-lock.
+  - Integrado en `src/pages/public/RentalsPage.tsx` y `src/pages/public/ShopPage.tsx` reemplazando la flecha derecha única sin duplicar botones ni alterar productos, fotos, precios ni categorías.
 
 ## Archivos modificados
 - `docs/HANDOFF_GEMINI_BRIZ_20261129.md`
@@ -28,12 +28,15 @@
 - `src/pages/admin/AdminShopPage.tsx`
 - `src/pages/admin/InventoryPage.tsx`
 - `src/pages/admin/FreeTimePage.tsx`
+- `src/components/common/CarouselArrows.tsx` (creado)
+- `src/pages/public/RentalsPage.tsx`
+- `src/pages/public/ShopPage.tsx`
 
 ## Pruebas ejecutadas y resultados
-- `npm --prefix ".worktrees/gemini-observaciones-20261129" exec -- tsc -b --noEmit`: **PASS** (exit code 0).
+- `npm --prefix ".worktrees/gemini-observaciones-20261129" exec -- tsc -b --noEmit` (Fase 1): **PASS** (exit code 0).
+- `npm --prefix ".worktrees/gemini-observaciones-20261129" exec -- tsc -b --noEmit` (Fase 2): **PASS** (exit code 0).
 
 ## Cambios pendientes
-- Fase 2: Flechas de carruseles públicos (`RentalsPage.tsx`, `ShopPage.tsx`).
 - Fase 3: Redes sociales y Google Maps editables + Emulator test.
 - Fase 4: Diagnóstico de Tiempo Libre.
 - Fase 5: Verificación integral (build, tests, navegador).

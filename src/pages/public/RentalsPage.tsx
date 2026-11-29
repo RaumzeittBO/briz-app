@@ -14,6 +14,7 @@ import type { RentalCartItem } from '@/components/rentals/RentalCheckoutWizard';
 import { useLanguage } from '@/context/LanguageContext';
 import { t, getLocalizedCategory, getLocalizedField, type Language } from '@/lib/translations';
 import { businessWhatsAppUrl } from '@/lib/businessConfig';
+import { CarouselArrows, useCarouselNavigation } from '@/components/common/CarouselArrows';
 
 const RENTAL_CART_STORAGE_KEY = 'briz_rental_cart_v1';
 
@@ -104,20 +105,14 @@ export default function RentalsPage() {
     }
   }, [searchParams]);
   
-  // Dynamic Scroll Container Refs
-  const scrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  // Dynamic Scroll Container Refs & edge tracking
+  const { setContainerRef, updateKeyState, scrollLeft, scrollRight, getEdges } =
+    useCarouselNavigation(`${category}|${search}|${expandedCategory ?? ''}|${inventory.length}|${combos.length}`);
 
   const selectedEvent = useMemo(() => {
     const activeCat = expandedCategory || category;
     return (events || []).find(e => e.name === activeCat);
   }, [events, category, expandedCategory]);
-
-  const scrollRight = (catKey: string) => {
-    const ref = scrollRefs.current[catKey];
-    if (ref) {
-      ref.scrollBy({ left: 320, behavior: 'smooth' });
-    }
-  };
 
   const getAvailableStock = (p: DisplayProduct): number => {
     if (p.type === 'combo') return p.comboAvailability ?? 0;
@@ -371,7 +366,8 @@ export default function RentalsPage() {
         {/* Horizontal Slider Area */}
         <div className="relative group/slider">
           <div 
-            ref={(el) => { scrollRefs.current[catKey] = el; }}
+            ref={setContainerRef(catKey)}
+            onScroll={() => updateKeyState(catKey)}
             className="briz-horizontal-slider flex overflow-x-auto gap-6 pb-6 pt-2 snap-x snap-mandatory scroll-smooth px-1"
           >
             {productsList.map((p) => {
@@ -458,14 +454,14 @@ export default function RentalsPage() {
             })}
           </div>
 
-          {/* Navigation right arrow - floating, premium style */}
-          <button 
-            onClick={() => scrollRight(catKey)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-10 bg-white/90 hover:bg-white text-brand-black shadow-lg rounded-full w-11 h-11 flex items-center justify-center border border-gray-200 transition-transform active:scale-95 opacity-0 group-hover/slider:opacity-100 pointer-events-none group-hover/slider:pointer-events-auto duration-300"
-            aria-label={language === 'es' ? 'Deslizar a la derecha' : 'Scroll right'}
-          >
-            <ChevronRight className="w-6 h-6 text-brand-black" strokeWidth={2.5} />
-          </button>
+          {/* Navigation left & right arrows */}
+          <CarouselArrows
+            canScrollLeft={getEdges(catKey).canScrollLeft}
+            canScrollRight={getEdges(catKey).canScrollRight}
+            onScrollLeft={() => scrollLeft(catKey)}
+            onScrollRight={() => scrollRight(catKey)}
+            language={language}
+          />
         </div>
       </div>
     );
