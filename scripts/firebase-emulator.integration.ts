@@ -574,10 +574,6 @@ try {
 
     await adminDb.doc(`_requestLimits/reservations_${createHash('sha256').update(userA.uid).digest('hex')}`).delete();
     const existingCounterCustomerId = 'counter-customer-existing-fixture';
-    await adminDb.doc(`customers/${existingCounterCustomerId}`).set({
-        id: existingCounterCustomerId, name: 'Existing Counter Customer', phone: '+59170000991', ci: 'EMU-LINK-991',
-        email: 'existing-counter@example.test', store: 'cochabamba', rentalsCount: 0, purchasesCount: 0,
-    });
     await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: false,
         lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
@@ -586,9 +582,23 @@ try {
     }), /atención inmediata|día actual/i, 'Pending customer is limited to a same-day counter walk-in, not a future booking.');
     const pendingWalkInDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date());
     const pendingWalkInTime = '16:00';
+    const quickWalkIn = {
+        adminManual: true, adminCustomerPending: true, adminPaymentStatus: 'unpaid', adminImmediateWalkIn: true,
+        lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
+        date: pendingWalkInDate, pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo',
+    };
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        ...quickWalkIn, idempotencyKey: `manual_pending_no_phone_${crypto.randomUUID()}`,
+    }), /teléfono válido/i, 'An immediate walk-in requires a valid phone even when the full profile is postponed.');
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        ...quickWalkIn, adminCustomerPhone: '+59170000990', adminDocumentCustodyType: 'digital',
+        idempotencyKey: `manual_pending_digital_${crypto.randomUUID()}`,
+    }), /identificación digital requiere una ficha/i, 'Digital identity cannot be marked verified without a linked customer and private file.');
     const pendingWalkIn = await call<{ reservationCode: string; rentalIds: string[]; total: number }>(userA.functions, 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true, adminPaymentStatus: 'unpaid',
         adminImmediateWalkIn: true,
+        adminCustomerPhone: '+59170000991', adminCustomerName: 'Counter walk-in',
+        adminDocumentCustodyType: 'pending', adminDocumentCustodyNote: 'Pendiente de presentar',
         adminNotes: '[DOCUMENTO EN CUSTODIA]: CI de prueba en mostrador',
         lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
         date: pendingWalkInDate,
@@ -597,13 +607,32 @@ try {
     const pendingWalkInRow = adminDb.doc(`rentals/${pendingWalkIn.rentalIds[0]}`);
     const pendingBeforeLink = await pendingWalkInRow.get();
     assert.equal(pendingBeforeLink.get('customerPending'), true);
-    assert.equal(pendingBeforeLink.get('customerName'), 'Cliente pendiente');
+    assert.equal(pendingBeforeLink.get('customerName'), 'Counter walk-in');
+    assert.equal(pendingBeforeLink.get('customerNamePending'), 'Counter walk-in');
+    assert.equal(pendingBeforeLink.get('customerPhone'), '+59170000991');
     assert.equal(pendingBeforeLink.get('customerCI'), '');
+    assert.equal(pendingBeforeLink.get('documentCustodyType'), 'pending');
+    assert.equal(pendingBeforeLink.get('documentCustodyStatus'), 'pending', 'A missing document is recorded as pending, never as received.');
+    assert.equal(pendingBeforeLink.get('documentCustodyNote'), 'Pendiente de presentar');
     assert.equal(pendingBeforeLink.get('paymentStatus'), 'unpaid');
     assert.match(pendingBeforeLink.get('notes'), /DOCUMENTO EN CUSTODIA/);
     await call(userA.functions, 'adminRentalAction', { action: 'confirm', rentalIds: pendingWalkIn.rentalIds });
     await call(userA.functions, 'adminRentalAction', { action: 'deliver', rentalIds: pendingWalkIn.rentalIds });
     const deliveredBeforeAssociation = await pendingWalkInRow.get();
+    await adminDb.doc(`customers/${existingCounterCustomerId}`).set({
+        id: existingCounterCustomerId, name: 'Existing Counter Customer', phone: '+59170000991', ci: 'EMU-LINK-991',
+        email: 'existing-counter@example.test', store: 'cochabamba', rentalsCount: 0, purchasesCount: 0,
+    });
+    await assert.rejects(() => call(userA.functions, 'associateManualRentalCustomer', {
+        reservationCode: pendingWalkIn.reservationCode,
+        customer: { name: 'Duplicate formatted phone', phone: '70000991', ci: 'EMU-DUP-991' },
+    }), /Ya existe una ficha con ese teléfono/i, 'Creating a profile with a local phone format cannot duplicate an international-format record.');
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true,
+        adminCustomerPhone: '70000991', adminDocumentCustodyType: 'physical',
+        lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
+        date: pendingWalkInDate, pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `manual_duplicate_phone_${crypto.randomUUID()}`,
+    }), /Ya existe una ficha con ese teléfono/i, 'Staff must choose an existing customer rather than create a duplicate.');
     await call(userA.functions, 'associateManualRentalCustomer', {
         reservationCode: pendingWalkIn.reservationCode, customer: { id: existingCounterCustomerId },
     });
@@ -615,18 +644,35 @@ try {
     assert.equal(linkedWalkIn.get('date'), deliveredBeforeAssociation.get('date'));
     assert.equal(linkedWalkIn.get('total'), deliveredBeforeAssociation.get('total'));
     assert.equal(linkedWalkIn.get('paymentStatus'), 'unpaid');
+    assert.equal(linkedWalkIn.get('documentCustodyStatus'), 'pending', 'Linking a profile does not change the document custody record.');
     assert.equal((await adminDb.collection('rentals').where('reservationCode', '==', pendingWalkIn.reservationCode).get()).size, 1);
     await assert.rejects(() => call(userA.functions, 'associateManualRentalCustomer', {
         reservationCode: pendingWalkIn.reservationCode, customer: { id: existingCounterCustomerId },
     }));
     assert.equal((await adminDb.doc(`customers/${existingCounterCustomerId}`).get()).get('rentalsCount'), 1);
     await call(userA.functions, 'adminRentalAction', { action: 'return', rentalIds: pendingWalkIn.rentalIds, damagedUnits: 0 });
+    assert.equal((await pendingWalkInRow.get()).get('documentCustodyStatus'), 'pending', 'Returning a bike does not report a document that was never received as returned.');
     pass('Immediate walk-in without customer keeps real fields blank, delivers once, then securely links existing profile without changing booking or payment data');
+
+    const physicalWalkIn = await call<{ rentalIds: string[] }>(userA.functions, 'createRentalGroup', {
+        adminManual: true, adminImmediateWalkIn: true, adminCustomer: { id: existingCounterCustomerId },
+        adminDocumentCustodyType: 'physical', adminNotes: '[DOCUMENTO EN CUSTODIA]: Identificación física recibida.',
+        lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
+        date: pendingWalkInDate, pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `manual_physical_${crypto.randomUUID()}`,
+    });
+    const physicalWalkInRow = adminDb.doc(`rentals/${physicalWalkIn.rentalIds[0]}`);
+    assert.equal((await physicalWalkInRow.get()).get('documentCustodyStatus'), 'held');
+    await call(userA.functions, 'adminRentalAction', { action: 'confirm', rentalIds: physicalWalkIn.rentalIds });
+    await call(userA.functions, 'adminRentalAction', { action: 'deliver', rentalIds: physicalWalkIn.rentalIds });
+    await call(userA.functions, 'adminRentalAction', { action: 'return', rentalIds: physicalWalkIn.rentalIds, damagedUnits: 0, documentReturned: true });
+    assert.equal((await physicalWalkInRow.get()).get('documentCustodyStatus'), 'returned', 'A physical document is released only when staff confirms its return.');
+    pass('Fixed immediate rental preserves physical custody and records release at return');
 
     await adminDb.doc(`_requestLimits/reservations_${createHash('sha256').update(userA.uid).digest('hex')}`).delete();
     const pendingNewProfile = await call<{ reservationCode: string; rentalIds: string[] }>(userA.functions, 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true,
         adminImmediateWalkIn: true,
+        adminCustomerPhone: '+59170000992',
         lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],
         date: pendingWalkInDate,
         pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `manual_pending_new_${crypto.randomUUID()}`,
@@ -647,6 +693,7 @@ try {
     });
     const managerPending = await call<{ reservationCode: string; rentalIds: string[] }>(branchManager.functions, 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true,
+        adminCustomerPhone: '+59170000993',
         lines: [{ productId: 'manager-pending-fixture', productType: 'single', quantity: 1, wheelSize: '26' }],
         date: pendingWalkInDate,
         pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `manager_pending_${crypto.randomUUID()}`,
@@ -1083,6 +1130,7 @@ try {
 
     const pendingCustomerBooking = await simCall<{ reservationCode: string; rentalIds: string[]; total: number }>('Crear alquiler con cliente pendiente', 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true, adminPaymentStatus: 'unpaid',
+        adminCustomerPhone: '+59170000994',
         lines: [{ productId: 'sim-pending-customer-bike', productType: 'single', quantity: 1 }],
         date: pendingWalkInDate, pickupTime: pendingWalkInTime, duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `sim_pending_customer_${crypto.randomUUID()}`,
     });
