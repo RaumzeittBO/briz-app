@@ -78,6 +78,19 @@ function cleanString(value: unknown, max: number): string {
     return value.trim().slice(0, max);
 }
 
+function normalizedPhoneIdentity(value: unknown): string {
+    return String(value || '').replace(/\D/g, '').slice(-8);
+}
+
+function phoneLookupCandidates(value: unknown): string[] {
+    const raw = cleanString(value, 40);
+    const digits = raw.replace(/\D/g, '');
+    const local = digits.slice(-8);
+    if (!local) return raw ? [raw] : [];
+    const spacedLocal = `${local.slice(0, 4)} ${local.slice(4)}`;
+    return [...new Set([raw, digits, local, `591${local}`, `+591${local}`, `591 ${local}`, `+591 ${local}`, spacedLocal, `+591 ${spacedLocal}`].filter(Boolean))];
+}
+
 function requireAuth(request: CallableRequest<unknown>, requireVerifiedEmail = false): { uid: string; email: string } {
     if (!request.auth) throw new HttpsError('unauthenticated', 'Inicia sesión para continuar.');
     const email = typeof request.auth.token.email === 'string' ? request.auth.token.email.toLowerCase().trim() : '';
@@ -928,6 +941,13 @@ export const createRentalGroup = onCall(callable(), async (request) => {
     }
     const manualInput = adminManual && exactObject(request.data.adminCustomer) ? request.data.adminCustomer : null;
     const manualCustomerPending = adminManual && request.data.adminCustomerPending === true;
+    const manualQuickPhone = manualCustomerPending ? cleanString(request.data.adminCustomerPhone, 40) : '';
+    const manualQuickName = manualCustomerPending ? cleanString(request.data.adminCustomerName, 120) : '';
+    const immediateManualEntry = adminManual && request.data.adminImmediateWalkIn === true;
+    const requestedCustodyType = immediateManualEntry ? String(request.data.adminDocumentCustodyType || 'pending') : 'pending';
+    const manualDocumentCustodyType = requestedCustodyType === 'physical' || requestedCustodyType === 'digital' || requestedCustodyType === 'pending'
+        ? requestedCustodyType : 'pending';
+    const manualDocumentCustodyNote = adminManual ? cleanString(request.data.adminDocumentCustodyNote, 240) : '';
     if (adminManual && !manualInput && !manualCustomerPending) throw new HttpsError('invalid-argument', 'Selecciona un cliente o registra el alquiler como cliente pendiente.');
     if (adminManual && manualInput && manualCustomerPending) throw new HttpsError('invalid-argument', 'La solicitud no puede asociar un cliente y quedar pendiente a la vez.');
     const newManualCustomer = Boolean(manualInput && !cleanString(manualInput.id, 120));
@@ -945,11 +965,18 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         && /^https:\/\/www\.google\.com\/maps\//.test(request.data.adminMapsLink)
         ? cleanString(request.data.adminMapsLink, 500) : '';
     const input = validateBooking(request.data);
-    const manualImmediateWalkIn = adminManual && request.data.adminImmediateWalkIn === true;
+    const manualImmediateWalkIn = immediateManualEntry;
     if (manualCustomerPending) {
         const todayInBolivia = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date());
         if (!manualImmediateWalkIn || input.date !== todayInBolivia) {
             throw new HttpsError('failed-precondition', 'Cliente pendiente solo se permite para una atención inmediata de mostrador del día actual.');
+        }
+        const phoneDigits = manualQuickPhone.replace(/\D/g, '');
+        if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+            throw new HttpsError('invalid-argument', 'El cliente pendiente requiere un teléfono válido de 7 a 15 dígitos.');
+        }
+        if (manualDocumentCustodyType === 'digital') {
+            throw new HttpsError('failed-precondition', 'La identificación digital requiere una ficha de cliente vinculada y un documento privado ya verificado.');
         }
     }
     const payloadFingerprint = digest(JSON.stringify({
@@ -957,6 +984,10 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         adminManual,
         manualCustomerPending,
         manualImmediateWalkIn,
+        manualQuickPhone,
+        manualQuickName,
+        manualDocumentCustodyType,
+        manualDocumentCustodyNote,
         adminCustomerId: newManualCustomer ? '' : manualCustomerRef?.id || '',
         manualProfile,
         manualNotes,
@@ -997,6 +1028,13 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             tx.get(db.collection('rentals').where('reservationCode', '>=', `BRIZ-${currentYear}-`).where('reservationCode', '<', `BRIZ-${currentYear}-\uf8ff`)),
             tx.get(db.doc('settings/public_business')),
         ]);
+        if (manualCustomerPending) {
+            const duplicatePhoneSnap = await tx.get(db.collection('customers').where('phone', 'in', phoneLookupCandidates(manualQuickPhone)));
+            const phoneIdentity = normalizedPhoneIdentity(manualQuickPhone);
+            if (duplicatePhoneSnap.docs.some((customer) => normalizedPhoneIdentity(customer.data().phone) === phoneIdentity)) {
+                throw new HttpsError('already-exists', 'Ya existe una ficha con ese teléfono. Selecciónala antes de registrar el alquiler.');
+            }
+        }
         let adminCustomerSnap: DocumentSnapshot<DocumentData> | null = null;
         if (adminManual) {
             const roleSnap = await tx.get(actorRoleRef);
@@ -1006,6 +1044,13 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             transactionRole = roleSnap.data();
             if (manualCustomerRef) adminCustomerSnap = await tx.get(manualCustomerRef);
             if (manualCustomerRef && !newManualCustomer && !adminCustomerSnap?.exists) throw new HttpsError('not-found', 'No se encontró el cliente seleccionado.');
+            if (immediateManualEntry && manualDocumentCustodyType === 'digital') {
+                const digitalCustomer = (newManualCustomer ? manualProfile : adminCustomerSnap?.data()) as Record<string, unknown> | undefined;
+                if (!digitalCustomer || ![digitalCustomer.documentoPath, digitalCustomer.documentoUrl, digitalCustomer.documentFrontPath, digitalCustomer.documentFrontUrl]
+                    .some((value) => typeof value === 'string' && value.trim())) {
+                    throw new HttpsError('failed-precondition', 'La identificación digital requiere un archivo cargado en el espacio privado del cliente.');
+                }
+            }
             const customerStore = String(adminCustomerSnap?.data()?.store || '');
             if (manualCustomerRef && !manualCustomerPending
                 && roleSnap.data()?.role === 'manager' && roleSnap.data()?.store !== 'all'
@@ -1228,11 +1273,17 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         const customerFields = {
             customerUid: adminManual ? '' : uid,
             customerId: adminManual ? manualCustomerRef?.id || '' : cleanString((manualCustomerData as Record<string, unknown>).legacyCustomerId, 120) || uid,
-            customerName: manualCustomerPending ? 'Cliente pendiente' : cleanString(manualCustomerData.name, 120),
-            customerPhone: cleanString(manualCustomerData.phone, 40),
+            customerName: manualCustomerPending ? manualQuickName || 'Cliente pendiente' : cleanString(manualCustomerData.name, 120),
+            customerPhone: manualCustomerPending ? manualQuickPhone : cleanString(manualCustomerData.phone, 40),
             customerCI: cleanString(manualCustomerData.ci, 40),
             customerEmail: adminManual ? cleanString((manualCustomerData as Record<string, unknown>).email, 200).toLowerCase() : email,
             ...(manualCustomerPending ? { customerPending: true } : {}),
+            ...(manualCustomerPending && manualQuickName ? { customerNamePending: manualQuickName } : {}),
+            ...(immediateManualEntry ? {
+                documentCustodyType: manualDocumentCustodyType,
+                documentCustodyStatus: manualDocumentCustodyType === 'physical' ? 'held' : manualDocumentCustodyType === 'digital' ? 'verified' : 'pending',
+                ...(manualDocumentCustodyNote ? { documentCustodyNote: manualDocumentCustodyNote } : {}),
+            } : {}),
         };
         const availabilityGroupId = digest(`${uid}:${input.idempotencyKey}`);
         const groupDocs = rentalLines.map((line, index) => {
@@ -1352,8 +1403,9 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
     const auditRef = db.collection('manualRentalCustomerLinks').doc();
 
     return db.runTransaction(async (tx) => {
-        const [roleSnap, customerSnap, rentalSnap] = await Promise.all([
+        const [roleSnap, customerSnap, rentalSnap, duplicatePhoneSnap] = await Promise.all([
             tx.get(roleRef), tx.get(customerRef), tx.get(rentalsQuery),
+            createCustomer ? tx.get(db.collection('customers').where('phone', 'in', phoneLookupCandidates(customerProfile?.phone))) : Promise.resolve(null),
         ]);
         const role = roleSnap.data();
         if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))) {
@@ -1369,8 +1421,12 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
             throw new HttpsError('not-found', 'No se encontró el cliente seleccionado.');
         }
         const profile: Record<string, unknown> = createCustomer ? customerProfile! : customerSnap.data()!;
-        const quickPhones = rentalSnap.docs.map((rental) => String(rental.data().customerPhone || '').replace(/\D/g, '')).filter(Boolean);
-        const linkedPhone = String(profile.phone || '').replace(/\D/g, '');
+        if (createCustomer && duplicatePhoneSnap?.docs.some((customer) =>
+            normalizedPhoneIdentity(customer.data().phone) === normalizedPhoneIdentity(profile.phone))) {
+            throw new HttpsError('already-exists', 'Ya existe una ficha con ese teléfono. Selecciónala para asociarla al alquiler.');
+        }
+        const quickPhones = rentalSnap.docs.map((rental) => normalizedPhoneIdentity(rental.data().customerPhone)).filter(Boolean);
+        const linkedPhone = normalizedPhoneIdentity(profile.phone);
         if (quickPhones.some((phone) => phone !== linkedPhone)) {
             throw new HttpsError('failed-precondition', 'El teléfono no coincide con el registrado en la sesión. Verifica el cliente antes de asociarlo.');
         }
@@ -2143,6 +2199,15 @@ export const adminRentalAction = onCall(callable(), async (request) => {
                 patch.damagedOnReturn = Number(request.data.damagedUnits) > 0;
                 patch.damagedUnits = Number(request.data.damagedUnits) || 0;
                 if (request.data.conditionNotes) patch.returnConditionNotes = cleanString(request.data.conditionNotes, 500);
+                if (row.documentCustodyType === 'physical') {
+                    const custodyStatus = request.data.documentReturned === true ? 'returned' : 'held';
+                    const custodyHistory = Array.isArray(row.documentCustodyHistory) ? row.documentCustodyHistory : [];
+                    patch.documentCustodyStatus = custodyStatus;
+                    patch.documentCustodyHistory = [...custodyHistory, {
+                        action: `document_custody_${custodyStatus}`, actorUid: uid,
+                        actorLabel: cleanString(role?.name, 120) || uid, ...(row.store ? { store: row.store } : {}), at: now,
+                    }].slice(-20);
+                }
             }
             tx.update(refs[index], patch as DocumentData);
         });

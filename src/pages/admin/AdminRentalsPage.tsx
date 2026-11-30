@@ -368,6 +368,7 @@ export default function AdminRentalsPage() {
   const [linkCustomerError, setLinkCustomerError] = useState('');
   const [newRentalStep, setNewRentalStep] = useState(1);
   const [newRentalFlow, setNewRentalFlow] = useState<'immediate' | 'future'>('immediate');
+  const [isFreeTime, setIsFreeTime] = useState(false);
   const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('pendiente');
   const [newRentalDocumentCustody, setNewRentalDocumentCustody] = useState('');
   const [newRentalQuickPhone, setNewRentalQuickPhone] = useState('');
@@ -563,7 +564,7 @@ export default function AdminRentalsPage() {
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
     setReturnExtraHoursFee(0);
     setReturnDamageFee(0);
-    setReturnPhysicalDocReturned(!group.freeTimeMode);
+    setReturnPhysicalDocReturned(group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
 
     const totalPaid = group.items.reduce((sum, item) => sum + (item.amountPaid || (item.paymentStatus === 'paid' ? item.total : 0)), 0);
     const pendingBalance = Math.max(0, group.total - totalPaid);
@@ -581,10 +582,11 @@ export default function AdminRentalsPage() {
     if (!returnModalGroup) return;
     const group = returnModalGroup;
     const ids = group.items.map(item => item.id);
+    const hasPhysicalDocument = group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType);
     const amountToCollect = Number(returnPaymentAmount) || 0;
 
     const conditionNotesParts: string[] = [];
-    if (returnPhysicalDocReturned) {
+    if (hasPhysicalDocument && returnPhysicalDocReturned) {
       conditionNotesParts.push('[CUSTODIA]: Documento de identidad físico devuelto al cliente conforme.');
     }
     if (returnExtraHoursFee > 0) {
@@ -660,6 +662,7 @@ export default function AdminRentalsPage() {
         await runAdminRentalAction('return', ids, {
           damagedUnits: returnDamagedUnits,
           conditionNotes: finalConditionNotes || undefined,
+          ...(hasPhysicalDocument ? { documentReturned: returnPhysicalDocReturned } : {}),
         });
       });
       if (!completed) return false;
@@ -836,7 +839,7 @@ export default function AdminRentalsPage() {
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   const getCartLineUnitPrice = (cartItem: typeof newRentalCart[number]): number | null => {
-    if (newRentalForm.duration === 'Tiempo Libre') return 0;
+    if (isFreeTime) return 0;
     if (cartItem.product.itemType === 'accessory') {
       const hasBaseRental = newRentalCart.some(item => item.product.itemType !== 'accessory');
       if (!hasBaseRental) return calculatePrice('single', cartItem.product.id, newRentalForm.duration, 1);
@@ -865,9 +868,9 @@ export default function AdminRentalsPage() {
   const wizardBikesAndCombos = useMemo(() => {
     const bList = inventory.filter(i => i.active && (i.itemType === 'bike'
       ? i.availableForRental
-      : newRentalForm.duration !== 'Tiempo Libre' && isEligibleRentalAddon(i, combos))
-      && (newRentalForm.duration !== 'Tiempo Libre' || (i.store === undefined || i.store === 'all' || i.store === newRentalStore)));
-    const cList = newRentalForm.duration === 'Tiempo Libre' ? [] : combos.filter(c => c.active && c.availableForRental);
+      : !isFreeTime && isEligibleRentalAddon(i, combos))
+      && (!isFreeTime || (i.store === undefined || i.store === 'all' || i.store === newRentalStore)));
+    const cList = isFreeTime ? [] : combos.filter(c => c.active && c.availableForRental);
     const categoryOrder = new Map(bikeCategories.map((category, index) => [category, index]));
     const combined: Array<(InventoryItem & { type: 'single' }) | (ComboProduct & { type: 'combo' })> = [
       ...bList.map(b => ({ ...b, type: 'single' as const })),
@@ -892,14 +895,14 @@ export default function AdminRentalsPage() {
       const matchesCat = wizardCategory === 'all' || item.category === wizardCategory;
       return matchesSearch && matchesCat;
     });
-  }, [inventory, combos, wizardSearch, wizardCategory, bikeCategories, newRentalForm.duration, newRentalStore]);
+  }, [inventory, combos, wizardSearch, wizardCategory, bikeCategories, newRentalForm.duration, newRentalStore, isFreeTime]);
 
   const wizardAvailability = useMemo(() => {
     const stockByItemAndSize = new Map<string, number>();
     for (const item of inventory) {
       const sizes = item.hasWheelSizes ? item.wheelSizes || [] : [{ size: '' }];
       for (const wheel of sizes) {
-        stockByItemAndSize.set(`${item.id}::${wheel.size}`, newRentalForm.duration === 'Tiempo Libre'
+        stockByItemAndSize.set(`${item.id}::${wheel.size}`, isFreeTime
           ? Math.max(0, Number(item.hasWheelSizes ? ('stock' in wheel ? wheel.stock : 0) : item.stock) || 0)
           : getAvailableStockForInterval({
           inventory, combos, rentals, itemId: item.id, wheelSize: wheel.size || undefined,
@@ -914,7 +917,7 @@ export default function AdminRentalsPage() {
       includePendingReservations: true,
     })]));
     return { stockByItemAndSize, comboReports };
-  }, [inventory, combos, rentals, newRentalForm.date, newRentalForm.pickupTime, newRentalForm.duration]);
+  }, [inventory, combos, rentals, newRentalForm.date, newRentalForm.pickupTime, newRentalForm.duration, isFreeTime]);
 
   const getWizardSlotStock = (itemId: string, wheelSize?: string) => {
     if (wheelSize !== undefined) return wizardAvailability.stockByItemAndSize.get(`${itemId}::${wheelSize}`) || 0;
@@ -922,6 +925,38 @@ export default function AdminRentalsPage() {
     if (!item?.hasWheelSizes) return wizardAvailability.stockByItemAndSize.get(`${itemId}::`) || 0;
     return (item.wheelSizes || []).reduce((sum, wheel) => sum + (wizardAvailability.stockByItemAndSize.get(`${itemId}::${wheel.size}`) || 0), 0);
   };
+
+  const setRentalFreeTimeMode = (enabled: boolean) => {
+    if (enabled && newRentalFlow !== 'immediate') return;
+    if (enabled && newRentalCart.length > 0) {
+      const compatible = newRentalCart.length === 1
+        && newRentalCart[0].quantity === 1
+        && newRentalCart[0].product.itemType === 'bike'
+        && newRentalCart[0].product.components === undefined;
+      if (!compatible) {
+        alert('Tiempo Libre admite una bicicleta individual por sesión. Retira los productos adicionales para continuar.');
+        return;
+      }
+    }
+    setIsFreeTime(enabled);
+    if (enabled) setWizardCategory('all');
+  };
+
+  const renderFreeTimeModeToggle = () => newRentalFlow === 'immediate' ? (
+    <div className="space-y-2 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3">
+      <label className="flex cursor-pointer items-start gap-2.5 text-xs font-black text-white">
+        <input
+          type="checkbox"
+          aria-label="Tiempo Libre — calcular según el tiempo utilizado"
+          checked={isFreeTime}
+          onChange={event => setRentalFreeTimeMode(event.target.checked)}
+          className="mt-0.5 rounded border-white/20 bg-black/35 text-brand-yellow focus:ring-brand-yellow"
+        />
+        <span>Tiempo Libre — calcular según el tiempo utilizado</span>
+      </label>
+      {isFreeTime && <p className="pl-6 text-[10px] leading-relaxed text-amber-100/80">Se liquida al devolver. La hora de salida la registra el servidor al confirmar la entrega. Una sesión admite una bicicleta individual.</p>}
+    </div>
+  ) : null;
 
   const filteredCustomersForWizard = useMemo(() => {
     if (!newRentalCustomerSearchQuery.trim()) return [];
@@ -934,7 +969,7 @@ export default function AdminRentalsPage() {
   }, [customers, newRentalCustomerSearchQuery]);
 
   const addToCart = (product: any, isCombo = false) => {
-    if (newRentalForm.duration === 'Tiempo Libre') {
+    if (isFreeTime) {
       if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre se inicia con una bicicleta individual.'); return; }
       if (newRentalCart.length > 0) { alert('Tiempo Libre permite una bicicleta por sesión.'); return; }
     }
@@ -988,10 +1023,9 @@ export default function AdminRentalsPage() {
 
   const handleWizardSubmit = async () => {
     if (manualCreateLockRef.current) return;
-    const isFreeTime = newRentalForm.duration === 'Tiempo Libre';
-    const customerMode = isFreeTime
+    const customerMode = newRentalFlow === 'immediate'
       ? (newRentalSelectedCustomerId ? 'existing' : 'pending')
-      : newRentalFlow === 'immediate' ? 'pending' : newRentalCustomerMode;
+      : newRentalCustomerMode;
     let finalCustomer: any = null;
     if (customerMode === 'existing') {
       finalCustomer = customers.find(c => c.id === newRentalSelectedCustomerId);
@@ -1010,6 +1044,23 @@ export default function AdminRentalsPage() {
     }
     if (newRentalCart.length === 0) { alert('El carrito del alquiler está vacío.'); return; }
 
+    if (newRentalFlow === 'immediate' && !newRentalSelectedCustomerId) {
+      const phoneDigits = newRentalQuickPhone.replace(/\D/g, '');
+      if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+        alert('Ingresa un teléfono válido de 7 a 15 dígitos o selecciona un cliente existente.'); return;
+      }
+      if (customers.some(customer => comparePhones(customer.phone, newRentalQuickPhone))) {
+        alert('Ya existe un cliente con ese teléfono. Selecciónalo en la búsqueda para evitar duplicados.'); return;
+      }
+    }
+
+    const selectedCustomer = newRentalSelectedCustomerId
+      ? customers.find(customer => customer.id === newRentalSelectedCustomerId)
+      : undefined;
+    if (newRentalDocumentType === 'digital' && !selectedCustomer) {
+      alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
+    }
+
     if (isFreeTime) {
       const item = newRentalCart[0];
       if (newRentalFlow !== 'immediate' || newRentalCart.length !== 1 || newRentalCart[0].quantity !== 1
@@ -1017,17 +1068,6 @@ export default function AdminRentalsPage() {
         alert('Tiempo Libre requiere una sola bicicleta individual y una entrega inmediata.'); return;
       }
       const customerPhone = newRentalQuickPhone.trim();
-      const phoneDigits = customerPhone.replace(/\D/g, '');
-      if (!newRentalSelectedCustomerId && (phoneDigits.length < 7 || phoneDigits.length > 15)) {
-        alert('Ingresa un teléfono válido de 7 a 15 dígitos o selecciona un cliente existente.'); return;
-      }
-      if (!newRentalSelectedCustomerId && customers.some(customer => customer.phone.replace(/\D/g, '') === phoneDigits)) {
-        alert('Ya existe un cliente con ese teléfono. Selecciónalo en la búsqueda para evitar duplicados.'); return;
-      }
-      const selectedCustomer = newRentalSelectedCustomerId ? customers.find(customer => customer.id === newRentalSelectedCustomerId) : undefined;
-      if (newRentalDocumentType === 'digital' && !selectedCustomer) {
-        alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
-      }
       const store = newRentalStore || (adminProfile?.store && adminProfile.store !== 'all' ? adminProfile.store : String(item.product.store || 'Cochabamba'));
       if (item.product.store && item.product.store !== 'all' && item.product.store !== store) {
         alert('La sucursal seleccionada no coincide con la sucursal de esta bicicleta.'); return;
@@ -1118,6 +1158,14 @@ export default function AdminRentalsPage() {
       adminManual: true,
       adminImmediateWalkIn: newRentalFlow === 'immediate',
       ...(adminCustomer ? { adminCustomer } : { adminCustomerPending: true }),
+      ...(newRentalFlow === 'immediate' && !adminCustomer ? {
+        adminCustomerPhone: newRentalQuickPhone.trim(),
+        ...(newRentalQuickName.trim() ? { adminCustomerName: newRentalQuickName.trim() } : {}),
+      } : {}),
+      ...(newRentalFlow === 'immediate' ? {
+        adminDocumentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' : newRentalDocumentType === 'digital' ? 'digital' : 'pending',
+        ...(newRentalDocumentCustody.trim() ? { adminDocumentCustodyNote: newRentalDocumentCustody.trim() } : {}),
+      } : {}),
       adminNotes: combinedNotes,
       adminPaymentStatus: newRentalForm.paymentStatus,
       adminDeliveryService: newRentalForm.deliveryService,
@@ -1197,12 +1245,12 @@ export default function AdminRentalsPage() {
         {newRentalFlow === 'immediate' && (
           <button type="button" onClick={() => setMobileCartOpen(open => !open)} aria-expanded={mobileCartOpen} className="lg:hidden col-span-full flex items-center justify-between rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 text-left">
             <span className="text-xs font-black uppercase text-emerald-100">{mobileCartOpen ? 'Volver al catálogo' : `Resumen · ${cartCount} producto(s)`}</span>
-            <span className="text-sm font-black text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
+            <span className="text-sm font-black text-brand-yellow">{isFreeTime ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
           </button>
         )}
         {/* Left Side: Product selection grid */}
         <div className={`lg:col-span-2 flex min-h-0 flex-col space-y-3 overflow-hidden ${newRentalFlow === 'immediate' && mobileCartOpen ? 'hidden lg:flex' : 'flex'}`}>
-          {newRentalForm.duration === 'Tiempo Libre' && <label className="block space-y-1 text-[10px] font-black uppercase text-white/60">Sucursal
+          {isFreeTime && <label className="block space-y-1 text-[10px] font-black uppercase text-white/60">Sucursal
             <select aria-label="Sucursal de Tiempo Libre" value={newRentalStore} onChange={event => setNewRentalStore(event.target.value)} disabled={!!adminProfile?.store && adminProfile.store !== 'all'} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs font-bold text-white">
               {freeTimeStores.map(store => <option key={store} value={store} className="bg-brand-charcoal text-white">{store}</option>)}
             </select>
@@ -1321,7 +1369,7 @@ export default function AdminRentalsPage() {
                         <p>Solo: Bs. {calculatePrice('single', item.id, newRentalForm.duration, 1)}</p>
                         <p className="text-white/60">Como adicional: {getAccessoryAddonUnitPrice(item, newRentalForm.duration) === null ? 'tarifa pendiente' : `Bs. ${getAccessoryAddonUnitPrice(item, newRentalForm.duration)}`}</p>
                       </div>
-                    ) : stock > 0 ? <p className="text-right text-[10px] font-bold text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Tarifa liquidada al devolver' : `Desde Bs. ${calculatePrice(isCombo ? 'combo' : 'single', item.id, newRentalForm.duration, 1)}`}</p> : null}
+                    ) : stock > 0 ? <p className="text-right text-[10px] font-bold text-brand-yellow">{isFreeTime ? 'Tarifa liquidada al devolver' : `Desde Bs. ${calculatePrice(isCombo ? 'combo' : 'single', item.id, newRentalForm.duration, 1)}`}</p> : null}
 
                     {itemWheelSizes.length > 0 && (
                       <div className="space-y-1">
@@ -1374,7 +1422,7 @@ export default function AdminRentalsPage() {
 
                     <Button
                       type="button"
-                      disabled={stock === 0 || (newRentalForm.duration === 'Tiempo Libre' && (isCombo || item.itemType !== 'bike' || newRentalCart.length > 0))}
+                      disabled={stock === 0 || (isFreeTime && (isCombo || item.itemType !== 'bike' || newRentalCart.length > 0))}
                       onClick={() => addToCart(item, isCombo)}
                       className="w-full h-9 bg-brand-yellow hover:bg-brand-yellow-light text-brand-black text-xs font-black uppercase rounded-xl cursor-pointer"
                     >
@@ -1458,18 +1506,19 @@ export default function AdminRentalsPage() {
                           <button
                             type="button"
                             aria-label={`Aumentar cantidad de ${item.product.name}`}
+                            disabled={isFreeTime}
                             onClick={() => {
                               const cartCopy = [...newRentalCart];
                               cartCopy[idx].quantity += 1;
                               setNewRentalCart(cartCopy);
                             }}
-                            className="bg-white/5 text-white hover:bg-white/10 w-6 h-6 flex items-center justify-center rounded-lg"
+                            className="bg-white/5 text-white hover:bg-white/10 w-6 h-6 flex items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
                         </div>
                         <span className="text-right text-xs font-black text-brand-yellow">
-                          {newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : price === null ? 'Tarifa pendiente' : `Bs. ${price * item.quantity}`}
+                          {isFreeTime ? 'Liquidar al retorno' : price === null ? 'Tarifa pendiente' : `Bs. ${price * item.quantity}`}
                         </span>
                       </div>
                     </div>
@@ -1486,20 +1535,21 @@ export default function AdminRentalsPage() {
                       <p className="text-[10px] font-black uppercase text-emerald-300">Atención inmediata</p>
                       <p className="text-[10px] text-white/50">Hoy · {newRentalForm.date}</p>
                     </div>
-                    {newRentalForm.duration !== 'Tiempo Libre' && <label className="space-y-1 text-[9px] font-bold uppercase text-white/50">
+                    {!isFreeTime && <label className="space-y-1 text-[9px] font-bold uppercase text-white/50">
                       Hora
                       <input aria-label="Hora de retiro" type="time" value={newRentalForm.pickupTime} onChange={e => setNewRentalForm(prev => ({ ...prev, pickupTime: e.target.value }))} className="block h-9 rounded-lg border border-white/10 bg-black/35 px-2 text-xs font-bold text-white outline-none focus:border-brand-yellow" />
                     </label>}
                   </div>
-                  <label className="block space-y-1 text-[9px] font-bold uppercase text-white/50">
+                  {renderFreeTimeModeToggle()}
+                  {!isFreeTime && <label className="block space-y-1 text-[9px] font-bold uppercase text-white/50">
                     Duración
                     <select aria-label="Duración de alquiler" value={newRentalForm.duration} onChange={e => setNewRentalForm(prev => ({ ...prev, duration: e.target.value }))} className="h-9 w-full rounded-lg border border-white/10 bg-black/35 px-2 text-xs font-bold text-white outline-none focus:border-brand-yellow">
                       {(newRentalCart.length > 0 && newRentalCart.every(item => item.product.itemType === 'accessory')
                         ? ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas']
-                        : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes', ...(newRentalFlow === 'immediate' ? ['Tiempo Libre'] : [])]
+                        : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes']
                       ).map(duration => <option key={duration} value={duration} className="bg-brand-charcoal text-white">{duration}</option>)}
                     </select>
-                  </label>
+                  </label>}
                   <div className="space-y-2">
                     <p className="text-[9px] font-bold uppercase text-white/50">Custodia del documento</p>
                     <div className="grid grid-cols-3 gap-1">
@@ -1522,7 +1572,7 @@ export default function AdminRentalsPage() {
               )}
               <div className="flex justify-between items-center text-sm font-black">
                 <span>Total Estimado:</span>
-                <span className="text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
+                <span className="text-brand-yellow">{isFreeTime ? 'Liquidar al retorno' : cartTotal === null ? 'Tarifa pendiente' : `Bs. ${cartTotal}`}</span>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -1553,7 +1603,7 @@ export default function AdminRentalsPage() {
     const isOnlyAccessories = newRentalCart.length > 0 && newRentalCart.every(item => item.product.itemType === 'accessory');
     const availableDurations = isOnlyAccessories
       ? ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas']
-      : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes', ...(newRentalFlow === 'immediate' ? ['Tiempo Libre'] : [])];
+      : ['1 hora', '2 horas', '3 horas', '4 horas', '8 horas', '24 horas', '1 semana', '1 mes'];
 
     return (
       <div className="space-y-4 font-sans text-white max-w-xl mx-auto py-4">
@@ -1587,7 +1637,8 @@ export default function AdminRentalsPage() {
           Detalles de Tiempos, Pago y Servicios
         </h3>
 
-        {newRentalForm.duration === 'Tiempo Libre' ? <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">La hora de salida la registra el servidor al confirmar la entrega. La devolución se realiza desde Alquileres activos.</p> : <div className="grid grid-cols-2 gap-4">
+        {renderFreeTimeModeToggle()}
+        {isFreeTime ? <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">No se envía una duración fija. El servidor registra la hora al confirmar la entrega y calcula la liquidación al devolver.</p> : <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1">
             <label className="text-[10px] text-white/40 font-bold uppercase">Fecha de Inicio</label>
             <input
@@ -1608,7 +1659,7 @@ export default function AdminRentalsPage() {
           </div>
         </div>}
 
-        <div className="space-y-1">
+        {!isFreeTime && <div className="space-y-1">
           <div className="flex justify-between items-center">
             <label className="text-[10px] text-white/40 font-bold uppercase">Duración de Alquiler</label>
             {isOnlyAccessories && (
@@ -1626,9 +1677,9 @@ export default function AdminRentalsPage() {
               <option key={d} value={d} className="bg-brand-charcoal text-white">{d}</option>
             ))}
           </select>
-        </div>
+        </div>}
 
-        {newRentalForm.duration === 'Tiempo Libre' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
+        {isFreeTime && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
           <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">El teléfono queda asociado a esta sesión privada. Completa la ficha cuando tengas tiempo.</p></div>
           <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
           {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
@@ -1648,7 +1699,7 @@ export default function AdminRentalsPage() {
           </label>
         </section>}
 
-        {newRentalForm.duration !== 'Tiempo Libre' && <div className="grid grid-cols-2 gap-3 pt-2">
+        {!isFreeTime && <div className="grid grid-cols-2 gap-3 pt-2">
           <label className="flex items-center gap-2 rounded-xl bg-black/25 p-3 text-xs font-bold text-white/70 cursor-pointer select-none border border-white/5 hover:border-white/10">
             <input
               type="checkbox"
@@ -1681,7 +1732,7 @@ export default function AdminRentalsPage() {
           </div>
         )}
 
-        {newRentalForm.duration !== 'Tiempo Libre' && <div className="grid grid-cols-3 gap-3 pt-2">
+        {!isFreeTime && <div className="grid grid-cols-3 gap-3 pt-2">
           <div className="space-y-1">
             <label className="text-[10px] text-white/40 font-bold uppercase">Método de Pago</label>
             <select
@@ -2101,14 +2152,17 @@ export default function AdminRentalsPage() {
 
   const renderStep4 = () => {
     const isModeExisting = newRentalFlow !== 'immediate' && newRentalCustomerMode === 'existing';
-    const customerName = isModeExisting
-      ? customers.find(c => c.id === newRentalSelectedCustomerId)?.name
-      : newRentalFlow === 'immediate' || newRentalCustomerMode === 'pending' ? 'Cliente pendiente' : newRentalCustomerData.name;
-    const customerPhone = isModeExisting
-      ? customers.find(c => c.id === newRentalSelectedCustomerId)?.phone 
-      : newRentalFlow === 'immediate' || newRentalCustomerMode === 'pending' ? 'Pendiente de registrar' : newRentalCustomerData.phone;
-    const customerCI = isModeExisting
-      ? customers.find(c => c.id === newRentalSelectedCustomerId)?.ci 
+    const selectedWalkInCustomer = newRentalFlow === 'immediate'
+      ? customers.find(c => c.id === newRentalSelectedCustomerId)
+      : undefined;
+    const customerName = isModeExisting || selectedWalkInCustomer
+      ? (selectedWalkInCustomer || customers.find(c => c.id === newRentalSelectedCustomerId))?.name
+      : newRentalFlow === 'immediate' ? newRentalQuickName.trim() || 'Cliente pendiente' : newRentalCustomerMode === 'pending' ? 'Cliente pendiente' : newRentalCustomerData.name;
+    const customerPhone = isModeExisting || selectedWalkInCustomer
+      ? (selectedWalkInCustomer || customers.find(c => c.id === newRentalSelectedCustomerId))?.phone
+      : newRentalFlow === 'immediate' ? newRentalQuickPhone.trim() || 'Pendiente de registrar' : newRentalCustomerMode === 'pending' ? 'Pendiente de registrar' : newRentalCustomerData.phone;
+    const customerCI = isModeExisting || selectedWalkInCustomer
+      ? (selectedWalkInCustomer || customers.find(c => c.id === newRentalSelectedCustomerId))?.ci
       : newRentalFlow === 'immediate' || newRentalCustomerMode === 'pending' ? 'Pendiente de registrar' : newRentalCustomerData.ci;
 
     const cartTotal = getCartTotal();
@@ -2119,7 +2173,9 @@ export default function AdminRentalsPage() {
           Resumen de Confirmación
         </h3>
 
-        {newRentalFlow === 'immediate' && newRentalForm.duration !== 'Tiempo Libre' && (
+        {renderFreeTimeModeToggle()}
+
+        {newRentalFlow === 'immediate' && !isFreeTime && (
           <div className="bg-emerald-500/5 border border-emerald-400/20 rounded-2xl p-4 space-y-3">
             <h4 className="text-xs font-black uppercase tracking-wider text-emerald-200">Pago de este alquiler</h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2156,10 +2212,10 @@ export default function AdminRentalsPage() {
             </p>
           </div>
         )}
-        {newRentalFlow === 'immediate' && newRentalForm.duration === 'Tiempo Libre' && <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">No se registra un cobro al entregar. El servidor calculará la liquidación en la devolución y allí eliges Efectivo, QR o Transferencia.</p>}
+        {newRentalFlow === 'immediate' && isFreeTime && <p className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs text-emerald-100">No se registra un cobro al entregar. El servidor calculará la liquidación en la devolución y allí eliges Efectivo, QR o Transferencia.</p>}
 
-        {newRentalForm.duration === 'Tiempo Libre' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
-          <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono o busca una ficha existente. El resto de los datos se puede completar después.</p></div>
+        {newRentalFlow === 'immediate' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
+          <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono válido o vincula una ficha existente. La dirección, el CI y las fotos pueden completarse después.</p></div>
           <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
           {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
             const customer = customers.find(candidate => candidate.id === event.target.value);
@@ -2170,8 +2226,8 @@ export default function AdminRentalsPage() {
             {filteredCustomersForWizard.slice(0, 30).map(customer => <option key={customer.id} value={customer.id} className="bg-brand-charcoal">{customer.name} · {customer.phone}</option>)}
           </select>}
           {!newRentalSelectedCustomerId && <div className="grid gap-2 sm:grid-cols-2">
-            <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
-            <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+            <Input aria-label="Teléfono del cliente para entrega inmediata" inputMode="tel" autoComplete="tel" placeholder="Teléfono válido (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
+            <Input aria-label="Nombre del cliente para entrega inmediata" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
           </div>}
           <label className="block text-[10px] font-bold uppercase text-white/60">Referencia de custodia (no escribas el número de documento)
             <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
@@ -2203,10 +2259,12 @@ export default function AdminRentalsPage() {
                 <span className="text-brand-yellow font-bold">📅 Reserva Administrativa Futura (Sin entrega inmediata)</span>
               )}
             </p>
-            {newRentalForm.duration === 'Tiempo Libre' ? <p className="col-span-2"><strong>Salida:</strong> se registrará con la hora del servidor al confirmar la entrega.</p> : <><p><strong>Fecha:</strong> {newRentalForm.date}</p><p><strong>Hora:</strong> {newRentalForm.pickupTime}</p></>}
-            <p><strong>Duración:</strong> {newRentalForm.duration}</p>
-            <p><strong>Método de pago:</strong> {newRentalForm.duration === 'Tiempo Libre' ? 'Se elige al liquidar' : newRentalForm.paymentMethod === 'qr' ? 'QR' : newRentalForm.paymentMethod === 'transferencia' ? 'Transferencia' : 'Efectivo'}</p>
-            <p><strong>Estado de pago:</strong> {newRentalForm.duration === 'Tiempo Libre' ? 'Sin cobro al entregar' : newRentalForm.paymentStatus === 'paid' ? 'PAGO RECIBIDO' : 'PENDIENTE DE COBRO'}</p>
+            {isFreeTime ? <p className="col-span-2"><strong>Salida:</strong> se registrará con la hora del servidor al confirmar la entrega.</p> : <><p><strong>Fecha:</strong> {newRentalForm.date}</p><p><strong>Hora:</strong> {newRentalForm.pickupTime}</p></>}
+            {isFreeTime
+              ? <p className="col-span-2"><strong>Tarifa:</strong> Tiempo Libre · calcular según el tiempo utilizado</p>
+              : <p><strong>Duración:</strong> {newRentalForm.duration}</p>}
+            <p><strong>Método de pago:</strong> {isFreeTime ? 'Se elige al liquidar' : newRentalForm.paymentMethod === 'qr' ? 'QR' : newRentalForm.paymentMethod === 'transferencia' ? 'Transferencia' : 'Efectivo'}</p>
+            <p><strong>Estado de pago:</strong> {isFreeTime ? 'Sin cobro al entregar' : newRentalForm.paymentStatus === 'paid' ? 'PAGO RECIBIDO' : 'PENDIENTE DE COBRO'}</p>
             <p><strong>Estado operativo:</strong> {newRentalForm.status === 'confirmed' ? 'CONFIRMADO' : 'PENDIENTE'}</p>
             <p className="col-span-2">
               <strong>Custodia de Documento:</strong>{' '}
@@ -2229,11 +2287,8 @@ export default function AdminRentalsPage() {
           <div className="space-y-2">
             {newRentalCart.map((item, idx) => {
               const isCombo = item.product.components !== undefined;
-              const price = calculatePrice(
-                isCombo ? 'combo' : 'single',
-                item.product.id,
-                newRentalForm.duration,
-                1
+              const price = isFreeTime ? null : calculatePrice(
+                isCombo ? 'combo' : 'single', item.product.id, newRentalForm.duration, 1
               );
               return (
                 <div key={idx} className="flex justify-between items-center text-xs">
@@ -2248,7 +2303,7 @@ export default function AdminRentalsPage() {
                       </p>
                     )}
                   </div>
-              <span className="font-black text-brand-yellow">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : `Bs. ${price * item.quantity}`}</span>
+              <span className="font-black text-brand-yellow">{isFreeTime ? 'Liquidar al retorno' : `Bs. ${(price || 0) * item.quantity}`}</span>
                 </div>
               );
             })}
@@ -2257,7 +2312,7 @@ export default function AdminRentalsPage() {
 
         <div className="bg-brand-yellow text-brand-black p-5 rounded-2xl text-center shadow-lg shadow-brand-yellow/10">
           <p className="text-[10px] font-black uppercase tracking-wider mb-0.5">Monto Total a Cobrar</p>
-          <p className="text-3xl font-black">{newRentalForm.duration === 'Tiempo Libre' ? 'Liquidar al retorno' : `Bs. ${cartTotal}`}</p>
+          <p className="text-3xl font-black">{isFreeTime ? 'Liquidar al retorno' : `Bs. ${cartTotal}`}</p>
         </div>
 
         <div className="flex gap-2 pt-4">
@@ -2325,6 +2380,7 @@ export default function AdminRentalsPage() {
               setNewRentalCart([]);
               setNewRentalStep(1);
               setNewRentalFlow('immediate');
+              setIsFreeTime(false);
               setNewRentalDocumentType('pendiente');
               setNewRentalDocumentCustody('');
               setNewRentalQuickPhone('');
@@ -2838,7 +2894,7 @@ export default function AdminRentalsPage() {
                 </div>}
 
                 {/* Physical ID document return */}
-                {(returnModalGroup.freeTimeMode ? returnModalGroup.items[0]?.documentCustodyType === 'physical' : true) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
+                {returnModalGroup.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
                   <input
                     type="checkbox"
                     id="docReturned"
@@ -3698,6 +3754,7 @@ export default function AdminRentalsPage() {
                   type="button"
                   onClick={() => {
                     setNewRentalFlow('immediate');
+                    setIsFreeTime(false);
                     setNewRentalCustomerMode('existing');
                     setNewRentalForm(prev => ({
                       ...prev,
@@ -3719,6 +3776,7 @@ export default function AdminRentalsPage() {
                   type="button"
                   onClick={() => {
                     setNewRentalFlow('future');
+                    setIsFreeTime(false);
                     if (newRentalCustomerMode === 'pending') setNewRentalCustomerMode('existing');
                     setNewRentalForm(prev => ({
                       ...prev,

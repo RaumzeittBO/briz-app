@@ -11,18 +11,13 @@ import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/context/AuthContext';
 import { useStore, DEFAULT_ADMIN_LINKS, type AdminNavigationLink } from '@/context/StoreContext';
 import { useCommunity } from '@/context/CommunityContext';
-import { firebaseConfig, isFirebaseEmulatorEnabled } from '@/lib/firebase';
-import { isFreeTimeUiEnabled } from '@/lib/freeTimeFeature';
-
-declare const __BRIZ_DEPLOYMENT_ENV__: string;
-
-const freeTimeUiEnabled = isFreeTimeUiEnabled({
-    deployment: __BRIZ_DEPLOYMENT_ENV__,
-    development: import.meta.env.DEV,
-    emulatorEnabled: isFirebaseEmulatorEnabled,
-    projectId: firebaseConfig.projectId,
-    explicitFlag: import.meta.env.VITE_ENABLE_FREE_TIME_EMULATOR,
-});
+const isLegacyFreeTimeLink = (link: AdminNavigationLink) => {
+    const path = String(link.href || '').trim().toLowerCase().split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    return String(link.key || '').trim().toLowerCase() === 'free-time'
+        || path === '/admin/free-time'
+        || path.startsWith('/admin/free-time/')
+        || String(link.label || '').trim().toLowerCase() === 'tiempo libre';
+};
 
 const iconMap: Record<string, LucideIcon> = {
     LayoutDashboard,
@@ -54,14 +49,13 @@ export default function AdminLayout() {
     const canManageArtworks = adminProfile?.role === 'admin';
     const configuredLinks = adminNavigationLinks.length > 0 ? adminNavigationLinks : DEFAULT_ADMIN_LINKS;
     const artworkLink = DEFAULT_ADMIN_LINKS.find((link) => link.key === 'artworks')!;
-    const permissionLinks = canManageArtworks
+    const permissionLinks = (canManageArtworks
         ? configuredLinks.some((link) => link.key === 'artworks')
             ? configuredLinks.map((link) => link.key === 'artworks' ? { ...link, href: artworkLink.href, icon: artworkLink.icon } : link)
             : [...configuredLinks, artworkLink]
-        : configuredLinks.filter((link) => link.key !== 'artworks');
-    const visibleLinks = freeTimeUiEnabled && !permissionLinks.some((link) => link.key === 'free-time')
-        ? [...permissionLinks, { key: 'free-time', label: 'Tiempo Libre', href: '/admin/free-time', icon: 'Bike' }]
-        : permissionLinks;
+        : configuredLinks.filter((link) => link.key !== 'artworks'))
+        .filter((link) => !isLegacyFreeTimeLink(link));
+    const visibleLinks = permissionLinks;
 
     const [isEditingMenu, setIsEditingMenu] = useState(false);
     const [tempLinks, setTempLinks] = useState<AdminNavigationLink[]>([]);
@@ -80,7 +74,7 @@ export default function AdminLayout() {
 
     const saveMenuChanges = async () => {
         try {
-            await updateAdminNavigationLinks(tempLinks);
+            await updateAdminNavigationLinks(tempLinks.filter((link) => !isLegacyFreeTimeLink(link)));
             setIsEditingMenu(false);
             setEditingLinkKey(null);
         } catch (error) {
@@ -315,6 +309,7 @@ export default function AdminLayout() {
                 <header className="h-20 border-b border-brand-yellow/20 flex items-center justify-between px-5 lg:px-8 bg-white/65 backdrop-blur-xl sticky top-0 z-30">
                     <button
                         onClick={() => setMobileSidebarOpen(true)}
+                        aria-label="Abrir navegación administrativa"
                         className="lg:hidden text-brand-charcoal/55 hover:text-brand-charcoal p-2 hover:bg-brand-yellow/15 rounded-xl transition-colors"
                     >
                         <Menu className="w-6 h-6" />
