@@ -320,6 +320,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /_availabilityLocks/{lockId} {
+      // Active commercial staff may read a lock revision when an inventory editor
+      // verifies that no rental operation raced with removing a wheel size.
+      // The lock contains no customer data; all writes remain server-only.
+      allow get: if hasRole(['admin', 'manager']);
+      allow list, write: if false;
+    }
+
     match /sales/{saleId} {
       allow read: if isScopedRead();
       allow create, update: if isScopedWrite();

@@ -11,7 +11,8 @@ import type { InventoryItem, ComboProduct, WheelSizeEntry, ComboComponent } from
 import { getRentalInventoryDemands, findComboComponentItem } from '@/lib/rentalAvailability';
 import { validateComboComponentLink } from '@/lib/comboComponentLink';
 import { describeComboAvailabilityIssue } from '@/lib/comboAvailabilityStatus';
-import { createInventoryDraftPatch, getInventoryContentFieldsToClear } from '@/lib/inventoryDraft';
+import { InventoryDraftConflictError, createInventoryDraftPatch, getInventoryContentFieldsToClear, rebaseInventoryDraftAfterConflict, type WheelSizeDraftConflict } from '@/lib/inventoryDraft';
+import { InventoryDraftConflictDialog } from '@/components/admin/InventoryDraftConflictDialog';
 import { hasConfiguredRentalAddonPrice, isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { nextWheelSize, SUPPORTED_WHEEL_SIZES, validateUniqueWheelSizes } from '@/lib/inventoryWheelSizes';
 
@@ -250,7 +251,7 @@ function normalizeInventoryDraft(draft: any) {
 export default function InventoryPage() {
   const navigate = useNavigate();
   const { 
-    adminStoreScope, inventory, combos, rentals, serviceOrders, addInventoryItem, updateInventoryItem, deleteInventoryItem, releaseUnlinkedMaintenanceUnit, reconcileMaintenanceDiscrepancy,
+    adminStoreScope, inventory, combos, rentals, serviceOrders, addInventoryItem, updateInventoryItem, getInventoryItem, deleteInventoryItem, releaseUnlinkedMaintenanceUnit, reconcileMaintenanceDiscrepancy,
     addCombo, updateCombo, deleteCombo, getComboAvailabilityReport, adjustInventoryStock,
     bikeCategories, accessoryCategories, addBikeCategory, addAccessoryCategory, deleteBikeCategory, updateBikeCategory, reorderBikeCategories,
     categoryTranslations, updateCategoryTranslation
@@ -263,6 +264,10 @@ export default function InventoryPage() {
   const [editBaseline, setEditBaseline] = useState<any>(null);
   const [pendingImageUploads, setPendingImageUploads] = useState(0);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [draftConflict, setDraftConflict] = useState<InventoryDraftConflictError | null>(null);
+  const [draftConflictBusy, setDraftConflictBusy] = useState(false);
+  const [draftConflictError, setDraftConflictError] = useState('');
+  const [draftNotice, setDraftNotice] = useState('');
   const [releasingMaintenanceKey, setReleasingMaintenanceKey] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<{id:string; type:string; name:string} | null>(null);
   const [stockManagerCombo, setStockManagerCombo] = useState<ComboProduct | null>(null);
@@ -406,6 +411,9 @@ export default function InventoryPage() {
     setEditItem(snapshot);
     setEditBaseline(snapshot);
     setPendingImageUploads(0);
+    setDraftConflict(null);
+    setDraftConflictError('');
+    setDraftNotice('');
     setModal({open:true,mode:'edit',type});
   };
 
@@ -451,6 +459,8 @@ export default function InventoryPage() {
     if (fieldsToClear.length > 0 && !window.confirm(
       `Vas a eliminar contenido existente (${fieldsToClear.join(', ')}). ¿Confirmas que deseas borrar estos campos?`,
     )) return;
+    setDraftConflictError('');
+    setDraftNotice('');
     setSavingDraft(true);
     try {
       if (modal.mode === 'add') {
@@ -465,9 +475,58 @@ export default function InventoryPage() {
       }
       setModal(current => ({ ...current, open: false }));
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'No se pudo guardar el producto.');
+      if (error instanceof InventoryDraftConflictError) {
+        setDraftConflict(error);
+      } else {
+        alert(error instanceof Error ? error.message : 'No se pudo guardar el producto.');
+      }
     } finally {
       setSavingDraft(false);
+    }
+  };
+
+  const useServerInventoryValues = async () => {
+    if (!draftConflict || !editItem || !editBaseline) return;
+    setDraftConflictBusy(true);
+    setDraftConflictError('');
+    try {
+      const current = await getInventoryItem(editItem.id);
+      if (!current) throw new Error('No se encontró el producto en el servidor.');
+      setEditItem(rebaseInventoryDraftAfterConflict(editBaseline, editItem, current, draftConflict.conflicts));
+      setEditBaseline(current);
+      setDraftConflict(null);
+      setDraftNotice('Se actualizaron los valores del servidor. Revisa el formulario; tus cambios no conflictivos se conservaron.');
+    } catch (error) {
+      setDraftConflictError(error instanceof Error ? error.message : 'No se pudieron actualizar los valores del servidor.');
+    } finally {
+      setDraftConflictBusy(false);
+    }
+  };
+
+  const applyManualInventoryDelta = async (conflict: WheelSizeDraftConflict) => {
+    if (!draftConflict || !editItem || !editBaseline || !conflict.wheelSize) return;
+    const delta = Number(conflict.attemptedValue) - Number(conflict.openedValue);
+    if (!Number.isInteger(delta) || delta === 0) return;
+    setDraftConflictBusy(true);
+    setDraftConflictError('');
+    try {
+      await adjustInventoryStock(editItem.id, delta, conflict.wheelSize);
+      const current = await getInventoryItem(editItem.id);
+      if (!current) throw new Error('No se encontró el producto después del ajuste.');
+      const remaining = draftConflict.conflicts.filter(candidate => candidate !== conflict);
+      const rebased = rebaseInventoryDraftAfterConflict(editBaseline, editItem, current, draftConflict.conflicts);
+      setEditItem(rebased);
+      setEditBaseline(current);
+      if (remaining.length > 0) {
+        setDraftConflict(new InventoryDraftConflictError(remaining, current as unknown as Record<string, unknown>));
+      } else {
+        setDraftConflict(null);
+        setDraftNotice(`Se aplicó y auditó el ajuste de ${delta > 0 ? '+' : ''}${delta} unidades al aro ${conflict.wheelSize}. Revisa y guarda los demás cambios.`);
+      }
+    } catch (error) {
+      setDraftConflictError(error instanceof Error ? error.message : 'No se pudo aplicar el ajuste manual.');
+    } finally {
+      setDraftConflictBusy(false);
     }
   };
 
@@ -623,7 +682,7 @@ export default function InventoryPage() {
               if (item.hasWheelSizes && item.wheelSizes?.[0]?.size) params.set('wheelSize', item.wheelSizes[0].size);
               navigate(`/admin/service?${params.toString()}`);
             }} className="h-9 rounded-xl bg-amber-100 px-3 text-xs font-black text-amber-900 hover:bg-amber-200"><Wrench className="mr-1.5 h-3.5 w-3.5"/>Enviar a taller</Button>}
-            <Button variant="ghost" size="icon" className="w-9 h-9 rounded-xl bg-brand-yellow/15 text-brand-charcoal hover:bg-brand-yellow" onClick={()=>openEdit(item,type)}><Edit className="w-4 h-4"/></Button>
+            <Button variant="ghost" size="icon" aria-label={`Editar ${item.name}`} className="w-9 h-9 rounded-xl bg-brand-yellow/15 text-brand-charcoal hover:bg-brand-yellow" onClick={()=>openEdit(item,type)}><Edit className="w-4 h-4"/></Button>
             <Button variant="ghost" size="icon" className="w-9 h-9 rounded-xl bg-white/5 text-red-400/60 hover:bg-red-500 hover:text-white" onClick={()=>setDeleteConfirm({id:item.id, type, name:item.name})}><Trash2 className="w-4 h-4"/></Button>
           </div>
         </div>
@@ -1072,16 +1131,16 @@ export default function InventoryPage() {
                           <div key={idx} className="flex items-center gap-2 bg-black/40 p-3 rounded-xl border border-white/5">
                             <div className="flex-1">
                               <Label className="text-[9px] text-white/30 font-bold uppercase">Aro</Label>
-                              <select value={ws.size} onChange={e=>updateWS(idx,'size',e.target.value)} className="w-full bg-transparent border-0 border-b border-white/10 text-white font-black text-sm py-1 focus:outline-none">
+                              <select aria-label={`Aro fila ${idx + 1}`} value={ws.size} onChange={e=>updateWS(idx,'size',e.target.value)} className="w-full bg-transparent border-0 border-b border-white/10 text-white font-black text-sm py-1 focus:outline-none">
                                 {SUPPORTED_WHEEL_SIZES.map(o=><option key={o} value={o} className="bg-brand-charcoal">Aro {o}</option>)}
                                 <option value="otro" className="bg-brand-charcoal">Otro</option>
                               </select>
                             </div>
                             <div className="w-20">
                               <Label className="text-[9px] text-white/30 font-bold uppercase">Stock</Label>
-                              <Input type="number" min={0} value={toEditableNumber(ws.stock)} onChange={e=>updateWS(idx,'stock',e.target.value === '' ? '' : Number(e.target.value))} className="bg-transparent border-0 border-b border-white/10 h-8 font-black text-brand-yellow text-center text-lg p-0"/>
+                              <Input type="number" min={0} aria-label={`Stock aro ${ws.size}`} value={toEditableNumber(ws.stock)} onChange={e=>updateWS(idx,'stock',e.target.value === '' ? '' : Number(e.target.value))} className="bg-transparent border-0 border-b border-white/10 h-8 font-black text-brand-yellow text-center text-lg p-0"/>
                             </div>
-                            <Button type="button" variant="ghost" size="icon" className="text-red-400/40 hover:text-red-400 w-7 h-7 rounded-lg mt-3" onClick={()=>removeWheelSize(idx)}>
+                            <Button type="button" variant="ghost" size="icon" aria-label={`Eliminar aro ${ws.size}`} className="text-red-400/40 hover:text-red-400 w-7 h-7 rounded-lg mt-3" onClick={()=>removeWheelSize(idx)}>
                               <X className="w-3 h-3"/>
                             </Button>
                           </div>
@@ -1145,6 +1204,7 @@ export default function InventoryPage() {
 
                   {/* Pricing */}
                   <PriceFields editItem={editItem} setEditItem={setEditItem} />
+                  {draftNotice && <p role="status" className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm font-semibold text-emerald-200">{draftNotice}</p>}
                 </div>
               </div>
             </div>
@@ -1157,6 +1217,17 @@ export default function InventoryPage() {
           </div>
         </div>
       )}
+
+      <InventoryDraftConflictDialog
+        open={Boolean(draftConflict)}
+        itemName={String(editItem?.name || 'Producto de inventario')}
+        conflicts={draftConflict?.conflicts || []}
+        busy={draftConflictBusy}
+        error={draftConflictError}
+        onOpenChange={open => { if (!open) { setDraftConflict(null); setDraftConflictError(''); } }}
+        onUseServerValues={useServerInventoryValues}
+        onApplyManualDelta={applyManualInventoryDelta}
+      />
 
       {stockManagerCombo && (() => {
         const comboReport = getComboAvailabilityReport(stockManagerCombo.id);
