@@ -36,9 +36,16 @@ service firebase.storage {
     }
 
     match /customerUploads/{uid}/{allPaths=**} {
-      allow read: if (signedIn() && request.auth.uid == uid) || hasRole(['admin']);
+      allow read: if (signedIn() && request.auth.uid == uid) || (uid != 'manual' && hasRole(['admin']));
       allow create, update: if signedIn() && request.auth.uid == uid && isValidUpload();
       allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Internal customer photos are written through uploadManualCustomerPrivateFile,
+    // which authenticates the operator and avoids client-generated download tokens.
+    match /customerUploads/manual/{customerId}/{fileName} {
+      allow create: if false;
+      allow read, update, delete: if false;
     }
 
     // Legacy paths remain available only to the principal administrator.

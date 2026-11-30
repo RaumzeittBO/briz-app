@@ -82,6 +82,10 @@ function normalizedPhoneIdentity(value: unknown): string {
     return String(value || '').replace(/\D/g, '').slice(-8);
 }
 
+function normalizedCustomerCI(value: unknown): string {
+    return String(value || '').trim().toUpperCase().replace(/[\s.-]/g, '');
+}
+
 function phoneLookupCandidates(value: unknown): string[] {
     const raw = cleanString(value, 40);
     const digits = raw.replace(/\D/g, '');
@@ -296,6 +300,27 @@ function validateProfile(data: unknown): { name: string; phone: string; ci: stri
     };
 }
 
+function validateManualCustomerProfile(data: unknown): { name: string; phone: string; ci: string; email: string; nacionalidad?: string; departamento?: string; comoNosConociste?: string } {
+    if (!exactObject(data)) throw new HttpsError('invalid-argument', 'Los datos del cliente no son válidos.');
+    const name = cleanString(data.name, 120);
+    const phone = cleanString(data.phone, 40);
+    const phoneDigits = phone.replace(/\D/g, '');
+    const ci = cleanString(data.ci, 40);
+    const email = cleanString(data.email, 200).toLowerCase();
+    if (name.length < 2 || phoneDigits.length < 7 || phoneDigits.length > 15 || (ci && ci.length < 3)) {
+        throw new HttpsError('invalid-argument', 'Ingresa nombre y teléfono válidos. El CI solo es obligatorio cuando el cliente lo tiene disponible.');
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new HttpsError('invalid-argument', 'El correo del cliente no tiene un formato válido.');
+    }
+    return {
+        name, phone, ci, email,
+        ...(data.nacionalidad ? { nacionalidad: cleanString(data.nacionalidad, 80) } : {}),
+        ...(data.departamento ? { departamento: cleanString(data.departamento, 80) } : {}),
+        ...(data.comoNosConociste ? { comoNosConociste: cleanString(data.comoNosConociste, 80) } : {}),
+    };
+}
+
 export const createCustomerProfile = onCall(callable(), async (request) => {
     const { uid, email } = requireAuth(request, true);
     if (!email) throw new HttpsError('failed-precondition', 'La cuenta necesita un correo electrónico.');
@@ -306,6 +331,18 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
         if (profile.authUid !== uid) {
             throw new HttpsError('permission-denied', 'El perfil existente no está vinculado de forma segura a esta cuenta. Contacta a BRIZ.');
         }
+        if (profile.registrationSource === 'manual') {
+            throw new HttpsError('permission-denied', 'Una ficha registrada en tienda no se convierte en una cuenta web. Contacta a BRIZ si necesitas vincular una cuenta.');
+        }
+        if (profile.registrationSource !== 'web') {
+            await profileRef.update({ registrationSource: 'web', updatedAt: FieldValue.serverTimestamp() });
+            profile = { ...profile, registrationSource: 'web' };
+        }
+        const sourceCustomerRef = db.doc(`customers/${cleanString(profile.legacyCustomerId, 120) || uid}`);
+        const sourceCustomerSnap = await sourceCustomerRef.get();
+        if (sourceCustomerSnap.exists && sourceCustomerSnap.data()?.authUid === uid && sourceCustomerSnap.data()?.registrationSource !== 'web') {
+            await sourceCustomerRef.update({ registrationSource: 'web', updatedAt: FieldValue.serverTimestamp() });
+        }
         if (String(profile.email || '').trim().toLowerCase() !== email.trim().toLowerCase()) {
             const customerId = cleanString(profile.legacyCustomerId, 120) || uid;
             const customerRef = db.doc(`customers/${customerId}`);
@@ -313,9 +350,9 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
                 const [latestProfile, customer] = await Promise.all([tx.get(profileRef), tx.get(customerRef)]);
                 if (!latestProfile.exists || latestProfile.data()?.authUid !== uid) throw new HttpsError('permission-denied', 'El perfil cambió durante la actualización del correo.');
                 tx.update(profileRef, { email, updatedAt: FieldValue.serverTimestamp() });
-                if (customer.exists && customer.data()?.authUid === uid) tx.update(customerRef, { email, updatedAt: FieldValue.serverTimestamp() });
+                if (customer.exists && customer.data()?.authUid === uid) tx.update(customerRef, { email, registrationSource: 'web', updatedAt: FieldValue.serverTimestamp() });
             });
-            profile = { ...profile, email };
+            profile = { ...profile, email, registrationSource: 'web' };
         }
         const legacyCustomerId = cleanString(profile.legacyCustomerId, 120);
         const [privateSnap, legacySnap] = await Promise.all([
@@ -347,8 +384,9 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
     let legacy: QueryDocumentSnapshot<DocumentData> | undefined;
     if (request.auth?.token.email_verified === true) {
         const matches = await db.collection('customers').where('email', '==', email).limit(2).get();
-        if (matches.size > 1) throw new HttpsError('failed-precondition', 'Hay varias cuentas antiguas con este correo. Contacta a BRIZ para verificarlas.');
-        legacy = matches.docs[0];
+        const webCandidates = matches.docs.filter((snapshot) => snapshot.data().registrationSource !== 'manual');
+        if (webCandidates.length > 1) throw new HttpsError('failed-precondition', 'Hay varias cuentas antiguas con este correo. Contacta a BRIZ para verificarlas.');
+        legacy = webCandidates[0];
     }
     const legacyData = legacy?.data();
     if (legacyData?.authUid && legacyData.authUid !== uid) {
@@ -366,6 +404,7 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
         const linkedProfile = {
             id: uid,
             authUid: uid,
+            registrationSource: 'web',
             email,
             name: cleanString(old.name, 120) || profileInput.name,
             phone: cleanString(old.phone, 40) || profileInput.phone,
@@ -396,6 +435,7 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
             if (Object.keys(preservedPaths).length) tx.set(privateRef, { ...currentPrivate, ...preservedPaths, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
             tx.update(legacy!.ref, {
                 authUid: uid,
+                registrationSource: 'web',
                 password: FieldValue.delete(),
                 linkedAt: FieldValue.serverTimestamp(),
             });
@@ -408,6 +448,7 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
     const newProfile = {
         id: uid,
         authUid: uid,
+        registrationSource: 'web',
         email,
         ...profileInput,
         rentalsCount: 0,
@@ -424,7 +465,7 @@ export const createCustomerProfile = onCall(callable(), async (request) => {
         if (latestProfile.exists) return;
         tx.create(profileRef, newProfile);
         tx.set(db.doc(`customers/${uid}`), {
-            id: uid, authUid: uid, email, ...profileInput,
+            id: uid, authUid: uid, registrationSource: 'web', email, ...profileInput,
             rentalsCount: 0, purchasesCount: 0,
             firstVisit: new Date().toISOString(), lastVisit: new Date().toISOString(), notes: '',
             createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
@@ -737,8 +778,17 @@ export const getAdminCustomers = onCall(callable(), async (request) => {
     const page = await query.get();
     const customers = page.docs.map((snapshot) => {
         const data = snapshot.data();
+        const registrationSource = data.registrationSource === 'web' || data.registrationSource === 'manual'
+            ? data.registrationSource
+            : data.authUid ? 'web' : undefined;
+        const profileStatus = data.profileStatus === 'complete' || data.profileStatus === 'incomplete'
+            ? data.profileStatus
+            : cleanString(data.name, 120).length >= 2
+                && cleanString(data.phone, 40).replace(/\D/g, '').length >= 7
+                && cleanString(data.ci, 40).length >= 3 ? 'complete' : 'incomplete';
         for (const field of ['password', 'passwordHash', 'autofotoUrl', 'documentoUrl', 'documentoReversoUrl', 'autofotoPath', 'documentoPath', 'documentoReversoPath']) delete data[field];
-        return { ...data, id: snapshot.id };
+        delete data.authUid;
+        return { ...data, ...(registrationSource ? { registrationSource } : {}), profileStatus, id: snapshot.id };
     });
     return { customers, nextCursor: page.size === 200 ? page.docs.at(-1)?.id || null : null };
 });
@@ -812,6 +862,7 @@ export const getAdminCustomerFiles = onCall(callable(), async (request) => {
 
         const ownedLegacyRoots = new Set([customerId, ...(verifiedOwnerUid ? [verifiedOwnerUid] : [])].map((id) => `customers/${id}/`));
         if (verifiedOwnerUid && objectPath.startsWith(`customerUploads/${verifiedOwnerUid}/`)) return objectPath;
+        if (customer.registrationSource === 'manual' && !customer.authUid && objectPath.startsWith(`customerUploads/manual/${customerId}/`)) return objectPath;
         if ([...ownedLegacyRoots].some((root) => objectPath.startsWith(root))) return objectPath;
         return '';
     };
@@ -929,6 +980,87 @@ export const getAdminCustomerFiles = onCall(callable(), async (request) => {
     return { files, expiresInSeconds: 300 };
 });
 
+export const uploadManualCustomerPrivateFile = onRequest({
+    cors: [/^https:\/\/(?:[a-z0-9-]+\.)?briz\.com\.bo$/, /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/],
+}, async (request, response) => {
+    if (request.method !== 'POST') { response.status(405).json({ error: 'Método no permitido.' }); return; }
+    const authorization = String(request.headers.authorization || '');
+    const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || '';
+    if (!token) { response.status(401).json({ error: 'Inicia sesión para subir el documento.' }); return; }
+    let uid = '';
+    try { uid = (await getAuth().verifyIdToken(token)).uid; }
+    catch { response.status(401).json({ error: 'La sesión no es válida. Vuelve a iniciar sesión.' }); return; }
+    const customerId = cleanString(request.headers['x-customer-id'], 150);
+    const label = cleanString(request.headers['x-file-label'], 32);
+    const suppliedHash = cleanString(request.headers['x-file-sha256'], 64).toLowerCase();
+    const fileKeyByLabel = { autofoto: 'autofotoPath', documento: 'documentoPath', documentoReverso: 'documentoReversoPath' } as const;
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(customerId) || !(label in fileKeyByLabel)) {
+        response.status(400).json({ error: 'La ficha o tipo de documento no es válido.' }); return;
+    }
+    const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const body = request.rawBody;
+    if (!Buffer.isBuffer(body) || body.length === 0 || body.length > 10 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(suppliedHash)
+        || createHash('sha256').update(body).digest('hex') !== suppliedHash) {
+        response.status(400).json({ error: 'El archivo debe pesar entre 1 byte y 10 MB.' }); return;
+    }
+    const isJpeg = contentType === 'image/jpeg' && body.length >= 4 && body[0] === 0xff && body[1] === 0xd8 && body.at(-2) === 0xff && body.at(-1) === 0xd9;
+    const isPng = contentType === 'image/png' && body.length >= 8 && body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const isWebp = contentType === 'image/webp' && body.length >= 12 && body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP';
+    if (!isJpeg && !isPng && !isWebp) { response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida.' }); return; }
+
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const customerRef = db.doc(`customers/${customerId}`);
+    const [roleSnap, customerSnap] = await Promise.all([roleRef.get(), customerRef.get()]);
+    const role = roleSnap.data();
+    const customer = customerSnap.data();
+    if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))) {
+        response.status(403).json({ error: 'No tienes permiso para adjuntar archivos de clientes.' }); return;
+    }
+    if (!customerSnap.exists || customer?.registrationSource !== 'manual' || customer.authUid) {
+        response.status(403).json({ error: 'Los documentos solo se pueden asociar a una ficha interna de tienda.' }); return;
+    }
+    if (role.role === 'manager' && role.store !== 'all' && customer.store !== role.store) {
+        response.status(403).json({ error: 'El cliente pertenece a otra sucursal.' }); return;
+    }
+
+    const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
+    const storagePath = `customerUploads/manual/${customerId}/${label}_${randomUUID().replaceAll('-', '')}.${extension}`;
+    const file = getStorage().bucket().file(storagePath);
+    try {
+        await file.save(body, { resumable: false, metadata: { contentType, cacheControl: 'private, no-store', metadata: { uploadedBy: uid, sha256: suppliedHash } } });
+        const privateRef = db.doc(`customerPrivate/${customerId}`);
+        const auditRef = db.collection('customerPrivateFileAudits').doc();
+        const field = fileKeyByLabel[label as keyof typeof fileKeyByLabel];
+        const duplicate = await db.runTransaction(async (tx) => {
+            const [latestRole, latestCustomer, privateSnap] = await Promise.all([tx.get(roleRef), tx.get(customerRef), tx.get(privateRef)]);
+            const latestRoleData = latestRole.data();
+            const latestCustomerData = latestCustomer.data();
+            if (!latestRole.exists || latestRoleData?.active !== true || !['admin', 'manager'].includes(String(latestRoleData.role))) {
+                throw new HttpsError('permission-denied', 'Tu permiso administrativo ya no está activo.');
+            }
+            if (!latestCustomer.exists || latestCustomerData?.registrationSource !== 'manual' || latestCustomerData.authUid
+                || (latestRoleData.role === 'manager' && latestRoleData.store !== 'all' && latestCustomerData.store !== latestRoleData.store)) {
+                throw new HttpsError('permission-denied', 'No tienes acceso a esta ficha interna o pertenece a otra sucursal.');
+            }
+            if (privateSnap.data()?.[field]) {
+                if (privateSnap.data()?.[`${field}Sha256`] === suppliedHash) return true;
+                throw new HttpsError('already-exists', 'Ya hay un archivo distinto para este campo.');
+            }
+            const at = Timestamp.now();
+            tx.set(privateRef, { [field]: storagePath, [`${field}Sha256`]: suppliedHash, updatedAt: at }, { merge: true });
+            tx.create(auditRef, { customerId, actorUid: uid, store: String(latestCustomerData.store || ''), label, storagePath, action: 'uploaded', createdAt: at });
+            return false;
+        });
+        if (duplicate) await file.delete({ ignoreNotFound: true });
+        response.status(duplicate ? 200 : 201).json({ ok: true, label, duplicate });
+    } catch (error) {
+        await file.delete({ ignoreNotFound: true }).catch(() => undefined);
+        logger.error('Manual customer private upload failed', { uid, customerId, label, error });
+        response.status(error instanceof HttpsError && error.code === 'already-exists' ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500)
+            .json({ error: error instanceof Error ? error.message : 'No se pudo guardar el documento.' });
+    }
+});
+
 export const createRentalGroup = onCall(callable(), async (request) => {
     const { uid, email } = requireAuth(request, true);
     if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Solicitud inválida.');
@@ -955,7 +1087,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         ? db.doc(`customers/${newManualCustomer ? db.collection('customers').doc().id : cleanString(manualInput.id, 120)}`)
         : null;
     const manualProfile = newManualCustomer && manualInput
-        ? { ...validateProfile(manualInput), email: cleanString(manualInput.email, 200).toLowerCase() }
+        ? validateManualCustomerProfile(manualInput)
         : null;
     const manualNotes = adminManual ? cleanString(request.data.adminNotes, 1000) : '';
     const manualPaymentStatus = adminManual && request.data.adminPaymentStatus === 'paid' ? 'paid' : undefined;
@@ -1333,7 +1465,9 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         if (adminManual && newManualCustomer && manualCustomerRef) {
             tx.create(manualCustomerRef, {
                 id: manualCustomerRef.id,
-                ...manualProfile,
+                ...manualProfile!,
+                registrationSource: 'manual',
+                profileStatus: manualProfile!.ci ? 'complete' : 'incomplete',
                 ...(transactionRole?.role === 'manager' && transactionRole.store !== 'all' ? { store: transactionRole.store } : {}),
                 rentalsCount: 1, purchasesCount: 0,
                 firstVisit: now.toDate().toISOString(), lastVisit: now.toDate().toISOString(),
@@ -1386,7 +1520,10 @@ export const createRentalGroup = onCall(callable(), async (request) => {
 });
 
 export const associateManualRentalCustomer = onCall(callable(), async (request) => {
-    const { uid } = requireAuth(request, true);
+    // This callable is for the staff-side association flow. Authentication is
+    // required, then an active admin/manager and branch are checked in the
+    // transaction below. Customer email verification belongs to web accounts.
+    const { uid } = requireAuth(request);
     if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Solicitud inválida.');
     const reservationCode = cleanString(request.data.reservationCode, 80);
     if (!reservationCode || !(/^(BRIZ-[0-9]{4}-[0-9]{4,}|TL-[0-9]{4}-[A-Z0-9]{10})$/i.test(reservationCode))) {
@@ -1397,19 +1534,37 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
     const customerId = cleanString(customerInput.id, 120);
     const createCustomer = !customerId;
     const customerRef = db.doc(`customers/${createCustomer ? db.collection('customers').doc().id : customerId}`);
-    const customerProfile = createCustomer ? { ...validateProfile(customerInput), email: cleanString(customerInput.email, 200).toLowerCase() } : null;
+    const customerProfile = createCustomer ? validateManualCustomerProfile(customerInput) : null;
     const roleRef = db.doc(`adminUsers/${uid}`);
     const rentalsQuery = db.collection('rentals').where('reservationCode', '==', reservationCode);
-    const auditRef = db.collection('manualRentalCustomerLinks').doc();
+    const auditRef = db.doc(`manualRentalCustomerLinks/${digest(reservationCode.toUpperCase())}`);
+    const requestFingerprint = digest(JSON.stringify({ reservationCode: reservationCode.toUpperCase(), customerId, customerProfile }));
 
     return db.runTransaction(async (tx) => {
-        const [roleSnap, customerSnap, rentalSnap, duplicatePhoneSnap] = await Promise.all([
+        const [roleSnap, customerSnap, rentalSnap, duplicatePhoneSnap, duplicateCISnap, linkSnap] = await Promise.all([
             tx.get(roleRef), tx.get(customerRef), tx.get(rentalsQuery),
             createCustomer ? tx.get(db.collection('customers').where('phone', 'in', phoneLookupCandidates(customerProfile?.phone))) : Promise.resolve(null),
+            createCustomer && customerProfile?.ci ? tx.get(db.collection('customers').where('ci', '==', customerProfile.ci)) : Promise.resolve(null),
+            tx.get(auditRef),
         ]);
         const role = roleSnap.data();
         if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))) {
             throw new HttpsError('permission-denied', 'No tienes permiso para asociar clientes a alquileres.');
+        }
+        if (linkSnap.exists) {
+            const linkedCustomerId = cleanString(linkSnap.get('customerId'), 150);
+            if (linkSnap.get('requestFingerprint') !== requestFingerprint || !linkedCustomerId
+                || rentalSnap.empty || rentalSnap.docs.some((rental) => rental.data().customerPending === true || rental.data().customerId !== linkedCustomerId)) {
+                throw new HttpsError('failed-precondition', 'La ficha ya se asoció con otros datos. Revisa el cliente antes de volver a intentar.');
+            }
+            const linkedCustomerSnap = await tx.get(db.doc(`customers/${linkedCustomerId}`));
+            if (!linkedCustomerSnap.exists) throw new HttpsError('not-found', 'No se encontró la ficha ya asociada.');
+            const linkedStore = String(linkedCustomerSnap.data()?.store || rentalSnap.docs[0]?.data().store || '');
+            if (role.role === 'manager' && role.store !== 'all'
+                && (linkedStore !== role.store || rentalSnap.docs.some((rental) => String(rental.data().store || '') !== role.store))) {
+                throw new HttpsError('permission-denied', 'El cliente o el alquiler pertenece a otra sucursal.');
+            }
+            return { ok: true, duplicate: true, customerId: linkedCustomerId, linkedRentals: rentalSnap.size };
         }
         if (rentalSnap.empty || rentalSnap.docs.some((rental) => rental.data().customerPending !== true
             || !(rental.data().source === 'manual' || rental.data().freeTimeMode === true))) {
@@ -1425,14 +1580,19 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
             normalizedPhoneIdentity(customer.data().phone) === normalizedPhoneIdentity(profile.phone))) {
             throw new HttpsError('already-exists', 'Ya existe una ficha con ese teléfono. Selecciónala para asociarla al alquiler.');
         }
+        if (createCustomer && customerProfile?.ci && duplicateCISnap?.docs.some((customer) =>
+            normalizedCustomerCI(customer.data().ci) === normalizedCustomerCI(customerProfile.ci))) {
+            throw new HttpsError('already-exists', 'Ya existe una ficha con ese CI. Selecciónala para asociarla al alquiler.');
+        }
         const quickPhones = rentalSnap.docs.map((rental) => normalizedPhoneIdentity(rental.data().customerPhone)).filter(Boolean);
         const linkedPhone = normalizedPhoneIdentity(profile.phone);
         if (quickPhones.some((phone) => phone !== linkedPhone)) {
             throw new HttpsError('failed-precondition', 'El teléfono no coincide con el registrado en la sesión. Verifica el cliente antes de asociarlo.');
         }
+        const rentalStore = String(rentalSnap.docs[0]?.data().store || '');
         const customerStore = createCustomer && role.role === 'manager' && role.store !== 'all'
             ? String(role.store)
-            : String(profile.store || '');
+            : String(profile.store || rentalStore);
         if (role.role === 'manager' && role.store !== 'all'
             && (customerStore !== role.store || rentalSnap.docs.some((rental) => String(rental.data().store || '') !== role.store))) {
             throw new HttpsError('permission-denied', 'El cliente o el alquiler pertenece a otra sucursal.');
@@ -1441,8 +1601,10 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
         if (createCustomer) {
             tx.create(customerRef, {
                 id: customerRef.id,
-                ...customerProfile,
-                ...(role.role === 'manager' && role.store !== 'all' ? { store: role.store } : {}),
+                ...customerProfile!,
+                registrationSource: 'manual',
+                profileStatus: customerProfile!.ci ? 'complete' : 'incomplete',
+                ...(customerStore ? { store: customerStore } : {}),
                 rentalsCount: 1, purchasesCount: 0,
                 firstVisit: now.toDate().toISOString(), lastVisit: now.toDate().toISOString(),
                 notes: 'Registrado desde alquiler administrativo pendiente',
@@ -1463,7 +1625,7 @@ export const associateManualRentalCustomer = onCall(callable(), async (request) 
             customerLinkedAt: now,
             updatedAt: now.toDate().toISOString(),
         }));
-        tx.create(auditRef, { reservationCode, customerId: customerRef.id, actorUid: uid, createdAt: now });
+        tx.create(auditRef, { reservationCode, customerId: customerRef.id, actorUid: uid, requestFingerprint, createdAt: now });
         return { ok: true, customerId: customerRef.id, linkedRentals: rentalSnap.size };
     });
 });

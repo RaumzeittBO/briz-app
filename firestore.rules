@@ -293,7 +293,10 @@ service cloud.firestore {
     match /customers/{customerId} {
       // Legacy records may still contain old password hashes; reads go through a sanitizing callable.
       allow read: if false;
-      allow create, update: if isScopedWrite();
+      allow create: if isScopedWrite()
+        && (!('registrationSource' in request.resource.data) || request.resource.data.registrationSource == 'manual');
+      allow update: if isScopedWrite()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['registrationSource']);
       allow delete: if isScopedDelete();
     }
 

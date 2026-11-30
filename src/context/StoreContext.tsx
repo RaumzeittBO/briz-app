@@ -309,6 +309,9 @@ export interface Customer {
     missingPrivateFiles?: Array<'autofoto' | 'documento' | 'documentoReverso'>;
     privateFilesNeedReview?: Array<'autofoto' | 'documento' | 'documentoReverso'>;
     store?: string;
+    registrationSource?: 'web' | 'manual';
+    profileStatus?: 'complete' | 'incomplete';
+    authUid?: string;
 }
 
 export interface ServiceOrder {
@@ -1500,6 +1503,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                 name: c.name || existing.name,
                 phone: c.phone || existing.phone,
                 ci: c.ci || existing.ci,
+                profileStatus: (c.ci || existing.ci) ? 'complete' as const : 'incomplete' as const,
                 purchasesCount: (existing.purchasesCount || 0) + (isPurchase ? 1 : 0),
                 rentalsCount: (existing.rentalsCount || 0) + (!isPurchase ? 1 : 0),
                 lastVisit: new Date().toISOString()
@@ -1511,6 +1515,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
             const newCustomer: Customer = {
                 id,
                 ...c,
+                ...(isAdminSession ? { registrationSource: 'manual' as const, profileStatus: c.ci.trim() ? 'complete' as const : 'incomplete' as const } : {}),
                 rentalsCount: isPurchase ? 0 : 1,
                 purchasesCount: isPurchase ? 1 : 0,
                 firstVisit: new Date().toISOString(),
@@ -1525,8 +1530,9 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
 
     const updateCustomer = async (id: string, c: Partial<Customer>) => {
         if ('password' in c) throw new Error('Las contraseñas se actualizan desde Firebase Authentication.');
-        await updateDoc(doc(db, 'customers', id), c);
-        setCustomers((current) => current.map((customer) => customer.id === id ? { ...customer, ...c } : customer));
+        const updates = { ...c, ...(c.ci !== undefined ? { profileStatus: c.ci.trim() ? 'complete' as const : 'incomplete' as const } : {}) };
+        await updateDoc(doc(db, 'customers', id), updates);
+        setCustomers((current) => current.map((customer) => customer.id === id ? { ...customer, ...updates } : customer));
     };
 
     const deleteCustomer = async (id: string) => {

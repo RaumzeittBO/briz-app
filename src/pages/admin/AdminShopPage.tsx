@@ -545,12 +545,12 @@ export default function AdminShopPage() {
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {(editItem.wheelSizes||[]).map((ws:EditableWheelSize, idx:number)=>(
-                        <div key={idx} className="flex gap-2 items-center bg-white p-2 border border-brand-charcoal/15 rounded-xl shadow-xs">
+                        <div key={idx} className="grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-2 bg-white p-2 border border-brand-charcoal/15 rounded-xl shadow-xs sm:grid-cols-[minmax(8rem,1.25fr)_minmax(5rem,1fr)_2.5rem]">
                           <Select 
                             value={ws.size} 
                             onValueChange={(val)=>updateWheelSize(idx, 'size', val)}
                           >
-                            <SelectTrigger aria-label={`Aro fila ${idx + 1}`} className="w-24 h-10 bg-white border-brand-charcoal/20 rounded-lg text-sm font-bold text-brand-charcoal focus:ring-2 focus:ring-brand-yellow">
+                            <SelectTrigger aria-label={`Aro fila ${idx + 1}`} className="col-span-2 h-11 w-full min-w-0 bg-white border-brand-charcoal/30 rounded-lg px-3 text-sm font-bold text-brand-charcoal focus:ring-2 focus:ring-brand-yellow sm:col-span-1">
                               <SelectValue placeholder="Aro" />
                             </SelectTrigger>
                             <SelectContent className="bg-white border-brand-charcoal/15 text-brand-charcoal shadow-xl">
@@ -566,7 +566,7 @@ export default function AdminShopPage() {
                             placeholder="Stock"
                             value={toEditableNumber(ws.stock)}
                             onChange={e=>updateWheelSize(idx, 'stock', e.target.value===''? '': Number(e.target.value))}
-                            className="bg-white border-brand-charcoal/20 h-10 rounded-lg text-sm font-bold text-brand-charcoal flex-1 focus-visible:ring-2 focus-visible:ring-brand-yellow"
+                            className="col-start-1 row-start-2 h-11 w-full min-w-0 bg-white border-brand-charcoal/30 rounded-lg text-sm font-bold text-brand-charcoal focus-visible:ring-2 focus-visible:ring-brand-yellow sm:col-start-auto sm:row-start-auto"
                           />
                           <Button 
                             type="button" 
@@ -574,7 +574,7 @@ export default function AdminShopPage() {
                             size="icon" 
                             aria-label={`Eliminar aro ${ws.size}`}
                             onClick={()=>removeWheelSize(idx)}
-                            className="w-9 h-9 rounded-lg text-red-600 hover:text-red-700 hover:bg-red-100"
+                            className="col-start-2 row-start-2 h-10 w-10 shrink-0 rounded-lg text-red-700 hover:text-red-800 hover:bg-red-100 focus-visible:ring-2 focus-visible:ring-red-500 sm:col-start-auto sm:row-start-auto"
                           >
                             <X className="w-4 h-4"/>
                           </Button>
