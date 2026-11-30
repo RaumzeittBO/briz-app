@@ -107,7 +107,7 @@ await db.doc('inventory/visual-shop-bike').set({
     details: 'Detalles ficticios para pruebas.', detailsEn: 'Fictional specifications.',
     imageUrl: '/test-fixtures/gallery-main.svg', additionalImageUrls: ['/test-fixtures/gallery-side.svg', '/test-fixtures/gallery-third.svg'], active: true,
     availableForRental: false, availableForSale: true, hasWheelSizes: true,
-    wheelSizes: [{ size: '26', stock: 4 }], salePrice: 1234,
+    wheelSizes: [{ size: '12', stock: 1 }, { size: '16', stock: 2 }, { size: '20', stock: 3 }, { size: '26', stock: 4 }, { size: '29', stock: 5 }], salePrice: 1234,
 });
 await db.doc('combos/visual-combo').set({
     id: 'visual-combo', name: 'Combo visual con candado', active: true,
@@ -170,6 +170,27 @@ await db.doc(`customerPrivate/${visualCustomerId}`).set({
     autofotoPath: `customers/${visualCustomerId}/photo.png`,
     documentoPath: `customers/${visualCustomerId}/document.pdf`,
     documentoReversoPath: `data:image/png;base64,${pngFixture.toString('base64')}`,
+});
+await db.doc('customers/visual-web-customer').set({
+    id: 'visual-web-customer', name: 'Cliente Web Visual', phone: '+59170009991', ci: 'WEB-TEST-991',
+    store: 'cochabamba', authUid: 'visual-web-customer', registrationSource: 'web', profileStatus: 'complete', rentalsCount: 0,
+});
+await db.doc('customers/visual-manual-customer').set({
+    id: 'visual-manual-customer', name: 'Cliente Tienda Visual', phone: '+59170009992', ci: '',
+    store: 'cochabamba', registrationSource: 'manual', profileStatus: 'incomplete', rentalsCount: 0,
+});
+await db.doc('customers/visual-unknown-customer').set({
+    id: 'visual-unknown-customer', name: 'Cliente Origen Desconocido', phone: '+59170009993', ci: 'LEGACY-993',
+    store: 'cochabamba', rentalsCount: 0,
+});
+const visualWalkInDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date());
+await db.doc('rentals/visual-pending-customer-rental').set({
+    id: 'visual-pending-customer-rental', reservationCode: 'BRIZ-2026-9920', source: 'manual', customerPending: true,
+    customerName: 'Cliente pendiente', customerPhone: '+59170009920', customerCI: '', store: 'cochabamba',
+    status: 'delivered', date: visualWalkInDate, pickupTime: '10:00', duration: '1 hora', total: 30,
+    amountPaid: 0, paymentStatus: 'unpaid', paymentMethod: 'Efectivo', productType: 'single',
+    productId: 'visual-bike-26', productName: 'Bicicleta visual aro 26', quantity: 1, selectedWheelSize: '26', componentSelections: [], selectedAccessories: [],
+    createdAt: new Date().toISOString(), createdDate: new Date().toISOString(), updatedAt: new Date().toISOString(),
 });
 
 // ISO day in Bolivia, independent of the host locale used by Node on Windows.

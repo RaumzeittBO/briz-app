@@ -17,6 +17,7 @@ export default function CustomersPage() {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
     const [current, setCurrent] = useState<Partial<Customer>>({});
+    const [duplicateCustomer, setDuplicateCustomer] = useState<Customer | null>(null);
     const [detailsCustomer, setDetailsCustomer] = useState<Customer | null>(null);
     const [customerFilesResult, setCustomerFilesResult] = useState<{
         customerId: string;
@@ -109,15 +110,22 @@ export default function CustomersPage() {
         } else {
             setCurrent({ name: '', phone: '', ci: '', notes: '' });
         }
+        setDuplicateCustomer(null);
         setIsModalOpen(true);
     };
 
     const handleSave = (e: React.FormEvent) => {
         e.preventDefault();
         if (modalMode === 'add') {
+            const phoneKey = (value: string) => value.replace(/\D/g, '').slice(-8);
+            const ciKey = (value: string) => value.trim().toLocaleUpperCase().replace(/[\s.-]/g, '');
+            const duplicate = customers.find(customer =>
+                (phoneKey(current.phone || '') && phoneKey(current.phone || '') === phoneKey(customer.phone || ''))
+                || (ciKey(current.ci || '') && ciKey(current.ci || '') === ciKey(customer.ci || '')));
+            if (duplicate) { setDuplicateCustomer(duplicate); return; }
             addOrUpdateCustomer({ name: current.name || '', phone: current.phone || '', ci: current.ci || '' }, false);
         } else if (current.id) {
-            updateCustomer(current.id, current);
+            updateCustomer(current.id, { ...current, profileStatus: current.name?.trim() && current.phone?.trim() && current.ci?.trim() ? 'complete' : 'incomplete' });
         }
         setIsModalOpen(false);
     };
@@ -169,6 +177,12 @@ export default function CustomersPage() {
                                         <span className="text-brand-yellow text-2xl font-black">{c.name.substring(0, 2).toUpperCase()}</span>
                                     </div>
                                     <h3 className="text-white font-black text-xl mb-1 truncate w-full">{c.name}</h3>
+                                    <div className="mb-3 flex flex-wrap justify-center gap-1.5">
+                                        <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[9px] font-black uppercase tracking-wide text-white/75">
+                                            {c.registrationSource === 'web' ? 'Cliente web' : c.registrationSource === 'manual' ? 'Registrado en tienda' : 'Origen no determinado'}
+                                        </span>
+                                        {c.profileStatus === 'incomplete' && <span className="rounded-full border border-amber-300/35 bg-amber-300/10 px-2.5 py-1 text-[9px] font-black uppercase tracking-wide text-amber-200">Ficha incompleta</span>}
+                                    </div>
                                     
                                     <div className="space-y-1.5 w-full text-xs font-medium text-white/60">
                                         <p className="text-white/40 text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5">
@@ -472,13 +486,15 @@ export default function CustomersPage() {
                             </div>
                             <div className="space-y-2">
                                 <Label className="text-white/40 font-bold uppercase tracking-widest text-[10px]">CI / Carnet</Label>
-                                <Input required value={current.ci || ''} onChange={e => setCurrent({ ...current, ci: e.target.value })} className="h-12 bg-black/40 border-white/10 rounded-xl focus:ring-brand-yellow/50 text-white" placeholder="1234567" />
+                            <Input value={current.ci || ''} onChange={e => setCurrent({ ...current, ci: e.target.value })} className="h-12 bg-black/40 border-white/10 rounded-xl focus:ring-brand-yellow/50 text-white" placeholder="Cuando esté disponible" />
+                            {!current.ci?.trim() && <p className="text-[10px] text-amber-200">La ficha se guardará como incompleta hasta registrar el CI.</p>}
                             </div>
                         </div>
                         <div className="space-y-2">
                             <Label className="text-white/40 font-bold uppercase tracking-widest text-[10px]">Correo Electrónico</Label>
                             <Input type="email" value={current.email || ''} onChange={e => setCurrent({ ...current, email: e.target.value })} className="h-12 bg-black/40 border-white/10 rounded-xl focus:ring-brand-yellow/50 text-white" placeholder="juan@gmail.com" />
                         </div>
+                        {duplicateCustomer && <div role="alert" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"><p>Ya existe una ficha que coincide exactamente por teléfono o CI. No se combinaron registros.</p><Button type="button" variant="outline" onClick={() => { setIsModalOpen(false); setDetailsCustomer(duplicateCustomer); setDuplicateCustomer(null); }} className="border-amber-400 bg-white text-amber-950 hover:bg-amber-100">Usar ficha existente · {duplicateCustomer.name}</Button></div>}
                         <DialogFooter className="pt-6 border-t border-white/5 flex gap-3">
                             <Button type="button" variant="ghost" onClick={() => setIsModalOpen(false)} className="h-12 px-6 rounded-xl hover:bg-white/5 font-bold">Cancelar</Button>
                             <Button type="submit" className="h-12 px-8 bg-brand-yellow text-brand-black hover:bg-white font-black rounded-full shadow-lg transition-all flex-1">

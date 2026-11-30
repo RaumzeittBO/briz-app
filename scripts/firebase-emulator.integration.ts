@@ -5,7 +5,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, createUserWithEmailAndPassword, connectAuthEmulator, reload, confirmPasswordReset, verifyPasswordResetCode, signInWithEmailAndPassword, applyActionCode, signOut } from 'firebase/auth';
 import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
 import { connectFirestoreEmulator, getFirestore, doc, setDoc } from 'firebase/firestore';
-import { connectStorageEmulator, getStorage, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { connectStorageEmulator, getStorage, getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { getComboAvailabilityForInterval } from '../src/lib/rentalAvailability';
 import type { ComboProduct, InventoryItem } from '../src/context/StoreContext';
 
@@ -110,8 +110,107 @@ try {
     assert.equal(createdProfile.profile.email, 'rider-a@example.test');
     const customerDirectoryRecord = await adminDb.collection('customers').doc(userA.uid).get();
     assert.equal(customerDirectoryRecord.get('authUid'), userA.uid);
+    assert.equal(customerDirectoryRecord.get('registrationSource'), 'web');
     assert.equal(customerDirectoryRecord.get('password'), undefined);
     await adminDb.collection('adminUsers').doc(userA.uid).set({ uid: userA.uid, role: 'admin', active: true, store: 'all' });
+    const unverifiedOperator = await client('counter-unverified@example.test', 'TestPass#123');
+    await adminDb.doc(`adminUsers/${unverifiedOperator.uid}`).set({ uid: unverifiedOperator.uid, role: 'admin', active: true, store: 'all' });
+    await adminDb.doc('customers/verification-gate-customer').set({
+        id: 'verification-gate-customer', name: 'Verification Gate Customer', phone: '+59170000801', ci: 'EMU-GATE-801',
+        store: 'cochabamba', rentalsCount: 0,
+    });
+    await adminDb.doc('rentals/verification-gate-rental').set({
+        id: 'verification-gate-rental', reservationCode: 'BRIZ-2026-9801', source: 'manual', customerPending: true,
+        customerPhone: '+59170000801', store: 'cochabamba', status: 'returned', total: 25, amountPaid: 0,
+    });
+    assert.equal(unverifiedOperator.auth.currentUser?.emailVerified, false);
+    assert.equal((await adminAuth.getUser(unverifiedOperator.uid)).emailVerified, false);
+    const unverifiedAdminLink = await call<{ ok: boolean; customerId: string; linkedRentals: number }>(unverifiedOperator.functions, 'associateManualRentalCustomer', {
+        reservationCode: 'BRIZ-2026-9801', customer: { id: 'verification-gate-customer' },
+    });
+    assert.equal(unverifiedAdminLink.ok, true);
+    assert.equal(unverifiedAdminLink.customerId, 'verification-gate-customer');
+    const unverifiedLinkedRow = await adminDb.doc('rentals/verification-gate-rental').get();
+    assert.equal(unverifiedLinkedRow.get('customerPending'), false);
+    assert.equal(unverifiedLinkedRow.get('total'), 25);
+    const retryLink = await call<{ duplicate?: boolean; customerId: string }>(unverifiedOperator.functions, 'associateManualRentalCustomer', {
+        reservationCode: 'BRIZ-2026-9801', customer: { id: 'verification-gate-customer' },
+    });
+    assert.equal(retryLink.duplicate, true);
+    assert.equal(retryLink.customerId, 'verification-gate-customer');
+    assert.equal((await adminDb.doc('customers/verification-gate-customer').get()).get('rentalsCount'), 1);
+
+    const unverifiedRider = await client('unauthorized-rider@example.test', 'TestPass#123');
+    await adminDb.doc('rentals/verification-denied-rental').set({
+        id: 'verification-denied-rental', reservationCode: 'BRIZ-2026-9805', source: 'manual', customerPending: true,
+        customerPhone: '+59170000805', store: 'cochabamba', status: 'returned', total: 0, amountPaid: 0,
+    });
+    await assert.rejects(() => call(unverifiedRider.functions, 'associateManualRentalCustomer', {
+        reservationCode: 'BRIZ-2026-9805', customer: { name: 'Unauthorized', phone: '+59170000805' },
+    }), /No tienes permiso para asociar clientes/i);
+    await assert.rejects(() => call(unverifiedRider.functions, 'createCustomerProfile'), /verifica tu correo/i);
+    pass('An active unverified admin can associate clients; an unverified public account cannot, and web profile verification remains required');
+
+    await adminDb.doc('rentals/internal-no-email-rental').set({
+        id: 'internal-no-email-rental', reservationCode: 'BRIZ-2026-9802', source: 'manual', customerPending: true,
+        customerPhone: '+59170000802', store: 'cochabamba', status: 'returned', total: 31, amountPaid: 0,
+    });
+    const noEmailInternal = await call<{ customerId: string }>(unverifiedOperator.functions, 'associateManualRentalCustomer', {
+        reservationCode: 'BRIZ-2026-9802', customer: { name: 'Internal without email', phone: '+59170000802', ci: '' },
+    });
+    const noEmailRecord = await adminDb.doc(`customers/${noEmailInternal.customerId}`).get();
+    assert.equal(noEmailRecord.get('registrationSource'), 'manual');
+    assert.equal(noEmailRecord.get('email'), '');
+    assert.equal(noEmailRecord.get('profileStatus'), 'incomplete');
+    await assert.rejects(() => adminAuth.getUser(noEmailInternal.customerId), (error: any) => error?.code === 'auth/user-not-found');
+    const privateDocumentBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const privateDocumentHash = createHash('sha256').update(privateDocumentBytes).digest('hex');
+    const uploadManualDocument = async () => fetch('http://127.0.0.1:5001/demo-briz-security/us-central1/uploadManualCustomerPrivateFile', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${await unverifiedOperator.auth.currentUser!.getIdToken()}`,
+            'Content-Type': 'image/jpeg',
+            'X-Customer-Id': noEmailInternal.customerId,
+            'X-File-Label': 'documento',
+            'X-File-Sha256': privateDocumentHash,
+        },
+        body: privateDocumentBytes,
+    });
+    const uploadResponse = await uploadManualDocument();
+    assert.equal(uploadResponse.status, 201, await uploadResponse.clone().text());
+    const uploadData = await uploadResponse.json() as { ok: boolean };
+    assert.equal(uploadData.ok, true);
+    const privateInternalCustomer = await adminDb.doc(`customerPrivate/${noEmailInternal.customerId}`).get();
+    const internalDocPath = privateInternalCustomer.get('documentoPath') as string;
+    assert.match(internalDocPath, new RegExp(`^customerUploads/manual/${noEmailInternal.customerId}/documento_[A-Za-z0-9_-]+\\.jpg$`));
+    await assert.rejects(() => getDownloadURL(storageRef(unverifiedOperator.storage, internalDocPath)), /download|token|permission/i);
+    const retryUploadResponse = await uploadManualDocument();
+    assert.equal(retryUploadResponse.status, 200, 'Retrying an already attached identical file is idempotent.');
+    assert.equal((await adminDb.collection('customerPrivateFileAudits').where('customerId', '==', noEmailInternal.customerId).get()).size, 1);
+    const unauthorizedUpload = await fetch('http://127.0.0.1:5001/demo-briz-security/us-central1/uploadManualCustomerPrivateFile', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${await unverifiedRider.auth.currentUser!.getIdToken()}`,
+            'Content-Type': 'image/jpeg', 'X-Customer-Id': noEmailInternal.customerId,
+            'X-File-Label': 'autofoto', 'X-File-Sha256': privateDocumentHash,
+        },
+        body: privateDocumentBytes,
+    });
+    assert.equal(unauthorizedUpload.status, 403);
+    assert.equal((await adminDb.doc('rentals/internal-no-email-rental').get()).get('total'), 31);
+    await adminDb.doc('rentals/internal-optional-email-rental').set({
+        id: 'internal-optional-email-rental', reservationCode: 'BRIZ-2026-9803', source: 'manual', customerPending: true,
+        customerPhone: '+59170000803', store: 'cochabamba', status: 'returned', total: 0, amountPaid: 0,
+    });
+    const optionalEmailInternal = await call<{ customerId: string }>(unverifiedOperator.functions, 'associateManualRentalCustomer', {
+        reservationCode: 'BRIZ-2026-9803', customer: { name: 'Internal email optional', phone: '+59170000803', ci: 'EMU-803', email: 'customer@example.test' },
+    });
+    const emailRecord = await adminDb.doc(`customers/${optionalEmailInternal.customerId}`).get();
+    assert.equal(emailRecord.get('registrationSource'), 'manual');
+    assert.equal(emailRecord.get('email'), 'customer@example.test');
+    assert.equal(emailRecord.get('profileStatus'), 'complete');
+    await assert.rejects(() => adminAuth.getUser(optionalEmailInternal.customerId), (error: any) => error?.code === 'auth/user-not-found');
+    pass('An unverified operator can create internal profiles with no email or optional email, no password/Auth user, and an honest incomplete status');
     await assert.rejects(
         () => call(userA.functions, 'provisionAdminUser', { uid: userA.uid, role: 'admin', active: false }),
         /desactivar|degradar/i,
@@ -126,6 +225,8 @@ try {
     assert.equal('password' in sanitizedLegacy, false);
     assert.equal('autofotoUrl' in sanitizedLegacy, false);
     assert.equal('documentoUrl' in sanitizedLegacy, false);
+    assert.equal(sanitizedLegacy.registrationSource, undefined, 'A historical record without a reliable source is not inferred to be internal or web.');
+    assert.equal(sanitizedLegacy.profileStatus, 'incomplete');
     await adminDb.collection('customers').doc(userA.uid).update({ store: 'cochabamba' });
     await adminDb.collection('customerPrivate').doc(userA.uid).set({
         autofotoPath: `customerUploads/${userA.uid}/selfie.png`,
@@ -646,9 +747,11 @@ try {
     assert.equal(linkedWalkIn.get('paymentStatus'), 'unpaid');
     assert.equal(linkedWalkIn.get('documentCustodyStatus'), 'pending', 'Linking a profile does not change the document custody record.');
     assert.equal((await adminDb.collection('rentals').where('reservationCode', '==', pendingWalkIn.reservationCode).get()).size, 1);
-    await assert.rejects(() => call(userA.functions, 'associateManualRentalCustomer', {
+    const linkedWalkInRetry = await call<{ duplicate?: boolean; customerId: string }>(userA.functions, 'associateManualRentalCustomer', {
         reservationCode: pendingWalkIn.reservationCode, customer: { id: existingCounterCustomerId },
-    }));
+    });
+    assert.equal(linkedWalkInRetry.duplicate, true, 'An identical retry returns the existing association idempotently.');
+    assert.equal(linkedWalkInRetry.customerId, existingCounterCustomerId);
     assert.equal((await adminDb.doc(`customers/${existingCounterCustomerId}`).get()).get('rentalsCount'), 1);
     await call(userA.functions, 'adminRentalAction', { action: 'return', rentalIds: pendingWalkIn.rentalIds, damagedUnits: 0 });
     assert.equal((await pendingWalkInRow.get()).get('documentCustodyStatus'), 'pending', 'Returning a bike does not report a document that was never received as returned.');
@@ -683,6 +786,8 @@ try {
     });
     assert.equal(newlyLinked.linkedRentals, 1);
     assert.equal((await adminDb.doc(`customers/${newlyLinked.customerId}`).get()).get('ci'), 'EMU-LINK-992');
+    assert.equal((await adminDb.doc(`customers/${newlyLinked.customerId}`).get()).get('registrationSource'), 'manual');
+    assert.equal((await adminDb.doc(`customers/${newlyLinked.customerId}`).get()).get('profileStatus'), 'complete');
     assert.equal((await adminDb.doc(`rentals/${pendingNewProfile.rentalIds[0]}`).get()).get('customerPending'), false);
     pass('A pending manual rental can create one explicit new customer record with supplied test data and link it to the existing operation');
 

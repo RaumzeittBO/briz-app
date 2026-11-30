@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useStore } from '@/context/StoreContext';
 import { useAuth } from '@/context/AuthContext';
-import { FileUploader } from '@/components/ui/file-uploader';
+import { CustomerPickerDialog, getCustomerOrigin } from '@/components/admin/CustomerPickerDialog';
+import { uploadManualCustomerPrivateFile, type ManualCustomerFileLabel } from '@/lib/customerPrivateUpload';
 import type { ComboComponent, ComboProduct, InventoryItem, Rental } from '@/context/StoreContext';
 import { toBoliviaDateString } from '@/lib/dateUtils';
 import { 
@@ -362,10 +363,14 @@ export default function AdminRentalsPage() {
   const [pendingCustomerLinkCode, setPendingCustomerLinkCode] = useState('');
   const [linkCustomerMode, setLinkCustomerMode] = useState<'existing' | 'new'>('existing');
   const [linkCustomerId, setLinkCustomerId] = useState('');
-  const [linkCustomerQuery, setLinkCustomerQuery] = useState('');
-  const [linkCustomerData, setLinkCustomerData] = useState({ name: '', phone: '', ci: '', email: '' });
+  const [linkCustomerData, setLinkCustomerData] = useState({ name: '', phone: '', ci: '', email: '', nacionalidad: '', departamento: '' });
   const [linkCustomerSaving, setLinkCustomerSaving] = useState(false);
   const [linkCustomerError, setLinkCustomerError] = useState('');
+  const [linkCustomerFiles, setLinkCustomerFiles] = useState<Record<ManualCustomerFileLabel, File | null>>({ autofoto: null, documento: null, documentoReverso: null });
+  const [linkedCustomerForPending, setLinkedCustomerForPending] = useState<{ reservationCode: string; customerId: string } | null>(null);
+  const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
+  const [customerPickerTarget, setCustomerPickerTarget] = useState<'wizard' | 'link'>('wizard');
+  const [customerPickerInitialSearch, setCustomerPickerInitialSearch] = useState('');
   const [newRentalStep, setNewRentalStep] = useState(1);
   const [newRentalFlow, setNewRentalFlow] = useState<'immediate' | 'future'>('immediate');
   const [isFreeTime, setIsFreeTime] = useState(false);
@@ -389,7 +394,6 @@ export default function AdminRentalsPage() {
   });
   const [newRentalCustomerMode, setNewRentalCustomerMode] = useState<'existing' | 'new' | 'pending'>('existing');
   const [newRentalSelectedCustomerId, setNewRentalSelectedCustomerId] = useState<string | null>(null);
-  const [newRentalCustomerSearchQuery, setNewRentalCustomerSearchQuery] = useState('');
   const [newRentalCustomerData, setNewRentalCustomerData] = useState({
       name: '',
       phone: '',
@@ -958,15 +962,23 @@ export default function AdminRentalsPage() {
     </div>
   ) : null;
 
-  const filteredCustomersForWizard = useMemo(() => {
-    if (!newRentalCustomerSearchQuery.trim()) return [];
-    const query = newRentalCustomerSearchQuery.toLowerCase();
-    return customers.filter(c => 
-      c.name.toLowerCase().includes(query) || 
-      c.phone.includes(query) || 
-      c.ci.toLowerCase().includes(query)
-    );
-  }, [customers, newRentalCustomerSearchQuery]);
+  const openCustomerPicker = (target: 'wizard' | 'link', initialSearch = '') => {
+    setCustomerPickerTarget(target);
+    setCustomerPickerInitialSearch(initialSearch);
+    setCustomerPickerOpen(true);
+  };
+
+  const selectCustomerFromPicker = (customer: typeof customers[number]) => {
+    if (customerPickerTarget === 'wizard') {
+      setNewRentalSelectedCustomerId(customer.id);
+      setNewRentalCustomerMode('existing');
+      setNewRentalQuickPhone(customer.phone || '');
+      setNewRentalQuickName(customer.name || '');
+    } else {
+      setLinkCustomerId(customer.id);
+      setLinkCustomerMode('existing');
+    }
+  };
 
   const addToCart = (product: any, isCombo = false) => {
     if (isFreeTime) {
@@ -1032,8 +1044,8 @@ export default function AdminRentalsPage() {
       if (!finalCustomer) { alert('Por favor selecciona un cliente registrado.'); return; }
     } else if (customerMode === 'new') {
       const customer = newRentalCustomerData;
-      if (!customer.name.trim() || !customer.phone.trim() || !customer.ci.trim()) {
-        alert('Por favor completa los campos obligatorios del cliente (Nombre, Teléfono, CI).');
+      if (!customer.name.trim() || !customer.phone.trim() || (customer.ci.trim() && customer.ci.trim().length < 3)) {
+        alert('Ingresa un nombre y teléfono válidos. El CI es opcional si todavía no está disponible.');
         return;
       }
       finalCustomer = {
@@ -1050,7 +1062,20 @@ export default function AdminRentalsPage() {
         alert('Ingresa un teléfono válido de 7 a 15 dígitos o selecciona un cliente existente.'); return;
       }
       if (customers.some(customer => comparePhones(customer.phone, newRentalQuickPhone))) {
-        alert('Ya existe un cliente con ese teléfono. Selecciónalo en la búsqueda para evitar duplicados.'); return;
+        openCustomerPicker('wizard', newRentalQuickPhone.trim());
+        return;
+      }
+    }
+
+    if (customerMode === 'new') {
+      const normalizedCI = (value: string) => value.trim().toLocaleUpperCase().replace(/[\s.-]/g, '');
+      const duplicate = customers.find(customer =>
+        comparePhones(customer.phone, finalCustomer.phone)
+        || (finalCustomer.ci && normalizedCI(customer.ci || '') === normalizedCI(finalCustomer.ci)));
+      if (duplicate) {
+        const useExisting = window.confirm(`Ya existe una ficha que coincide por teléfono o CI (${duplicate.name}). ¿Quieres seleccionarla para este alquiler?`);
+        if (useExisting) openCustomerPicker('wizard', finalCustomer.phone || finalCustomer.ci || '');
+        return;
       }
     }
 
@@ -1095,8 +1120,8 @@ export default function AdminRentalsPage() {
         setNewRentalModalOpen(false);
         if (!selectedCustomer) {
           setPendingCustomerLinkCode(result.reservationCode);
-          setLinkCustomerMode('existing'); setLinkCustomerId(''); setLinkCustomerQuery('');
-          setLinkCustomerData({ name: '', phone: customerPhone, ci: '', email: '' }); setLinkCustomerError('');
+          setLinkCustomerMode('existing'); setLinkCustomerId('');
+          setLinkCustomerData({ name: '', phone: customerPhone, ci: '', email: '', nacionalidad: '', departamento: '' }); setLinkCustomerError('');
         } else alert(`Bicicleta entregada en Tiempo Libre. Código: ${result.reservationCode}`);
       } catch (error) {
         alert(error instanceof Error ? error.message : 'No se pudo iniciar Tiempo Libre. Reintenta sin cambiar los datos para conservar la operación idempotente.');
@@ -1212,8 +1237,7 @@ export default function AdminRentalsPage() {
           setPendingCustomerLinkCode(result.reservationCode);
           setLinkCustomerMode('existing');
           setLinkCustomerId('');
-          setLinkCustomerQuery('');
-          setLinkCustomerData({ name: '', phone: '', ci: '', email: '' });
+          setLinkCustomerData({ name: '', phone: '', ci: '', email: '', nacionalidad: '', departamento: '' });
           setLinkCustomerError('');
         } else {
           alert(`¡Alquiler registrado y entregado al cliente con éxito!\nCódigo de reserva: ${result.reservationCode}\nLas unidades quedaron marcadas como entregadas.`);
@@ -1681,15 +1705,10 @@ export default function AdminRentalsPage() {
 
         {isFreeTime && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
           <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">El teléfono queda asociado a esta sesión privada. Completa la ficha cuando tengas tiempo.</p></div>
-          <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
-          {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
-            const customer = customers.find(candidate => candidate.id === event.target.value);
-            setNewRentalSelectedCustomerId(event.target.value || null);
-            if (customer) { setNewRentalQuickPhone(customer.phone); setNewRentalQuickName(customer.name); }
-          }} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs text-white">
-            <option value="">Sin ficha / registrar después</option>
-            {filteredCustomersForWizard.slice(0, 30).map(customer => <option key={customer.id} value={customer.id} className="bg-brand-charcoal">{customer.name} · {customer.phone}</option>)}
-          </select>}
+          <Button type="button" variant="outline" onClick={() => openCustomerPicker('wizard')} className="h-10 w-full border-white/20 bg-black/30 font-bold text-white hover:bg-white/10 hover:text-white">
+            {newRentalSelectedCustomerId ? 'Cambiar cliente seleccionado' : 'Seleccionar cliente de la lista'}
+          </Button>
+          {newRentalSelectedCustomerId && (() => { const customer = customers.find(candidate => candidate.id === newRentalSelectedCustomerId); return customer ? <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs text-white"><strong>{customer.name}</strong><span className="ml-2 text-white/70">{customer.phone}</span><span className="ml-2 text-amber-200">{getCustomerOrigin(customer) === 'web' ? 'Cliente web' : getCustomerOrigin(customer) === 'manual' ? 'Registrado en tienda' : 'Origen no determinado'}</span><button type="button" className="ml-2 underline" onClick={() => { setNewRentalSelectedCustomerId(null); setNewRentalQuickPhone(''); setNewRentalQuickName(''); }}>Quitar</button></div> : null; })()}
           {!newRentalSelectedCustomerId && <div className="grid gap-2 sm:grid-cols-2">
             <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
             <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
@@ -1846,53 +1865,16 @@ export default function AdminRentalsPage() {
           </div>
         ) : isModeExisting ? (
           <div className="space-y-4">
-            <div className="space-y-1">
-              <label className="text-[10px] text-white/40 font-bold uppercase">Buscar Cliente</label>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/30" />
-                <Input
-                  placeholder="Buscar por nombre, teléfono o CI..."
-                  value={newRentalCustomerSearchQuery}
-                  onChange={e => setNewRentalCustomerSearchQuery(e.target.value)}
-                  className="pl-9 bg-black/35 border-white/10 h-10 rounded-xl text-xs font-bold text-white focus-visible:ring-brand-yellow"
-                />
-              </div>
-            </div>
-
-            {newRentalCustomerSearchQuery.trim() !== '' && (
-              <div className="bg-black/25 border border-white/5 rounded-xl max-h-40 overflow-y-auto p-2 space-y-1">
-                {filteredCustomersForWizard.length === 0 ? (
-                  <p className="text-center py-4 text-white/30 text-xs font-bold">No se encontraron clientes</p>
-                ) : (
-                  filteredCustomersForWizard.map(c => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setNewRentalSelectedCustomerId(c.id);
-                        setNewRentalCustomerSearchQuery('');
-                      }}
-                      className={`w-full text-left p-2.5 rounded-lg text-xs font-bold transition-all hover:bg-white/5 flex justify-between items-center ${
-                        newRentalSelectedCustomerId === c.id ? 'bg-brand-yellow/10 text-brand-yellow border border-brand-yellow/20' : 'text-white/80'
-                      }`}
-                    >
-                      <div>
-                        <p className="font-black text-white">{c.name}</p>
-                        <p className="text-[10px] text-white/50">Telf: {c.phone} | CI: {c.ci}</p>
-                      </div>
-                      {newRentalSelectedCustomerId === c.id && <Check className="w-4 h-4 text-brand-yellow" />}
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+            <Button type="button" variant="outline" onClick={() => openCustomerPicker('wizard')} className="h-10 w-full border-white/20 bg-black/30 font-bold text-white hover:bg-white/10 hover:text-white">
+              {selectedCustomer ? 'Cambiar cliente seleccionado' : 'Seleccionar cliente de la lista'}
+            </Button>
 
             {selectedCustomer ? (
               <div className="bg-brand-yellow/5 border border-brand-yellow/20 rounded-2xl p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-black text-brand-yellow">{selectedCustomer.name}</h4>
                   <Badge className="bg-brand-yellow text-brand-black text-[9px] font-black rounded border-0">
-                    Cliente Registrado
+                    {getCustomerOrigin(selectedCustomer) === 'web' ? 'Cliente web' : getCustomerOrigin(selectedCustomer) === 'manual' ? 'Registrado en tienda' : 'Origen no determinado'}
                   </Badge>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs text-white/70 font-sans">
@@ -1939,9 +1921,8 @@ export default function AdminRentalsPage() {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-[10px] text-white/40 font-bold uppercase">Cédula de Identidad (CI) *</label>
+                <label className="text-[10px] text-white/40 font-bold uppercase">Cédula de Identidad (CI, opcional)</label>
                 <Input
-                  required
                   value={newRentalCustomerData.ci}
                   onChange={e => setNewRentalCustomerData({...newRentalCustomerData, ci: e.target.value})}
                   className="bg-black/35 border-white/10 h-10 text-xs font-bold text-white rounded-xl"
@@ -1994,47 +1975,7 @@ export default function AdminRentalsPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 pt-2">
-              <div className="space-y-1 bg-white/5 p-3 rounded-xl border border-white/5">
-                <label className="text-[9px] text-white/40 font-bold uppercase block text-center mb-1">
-                  Foto Rostro {newRentalDocumentType === 'fisico' && <span className="text-white/30 font-normal">(Opcional)</span>}
-                </label>
-                <FileUploader
-                  onUpload={url => setNewRentalCustomerData(prev => ({...prev, autofotoUrl: url}))}
-                  folder="customers"
-                  className="h-10 px-2 flex items-center justify-center gap-1 bg-black/40 border border-white/10 hover:border-brand-yellow/50 rounded-lg text-[9px] font-black text-white cursor-pointer w-full"
-                />
-                {newRentalCustomerData.autofotoUrl && (
-                  <span className="text-[9px] text-emerald-400 font-bold block text-center mt-1">✓ Cargada</span>
-                )}
-              </div>
-              <div className="space-y-1 bg-white/5 p-3 rounded-xl border border-white/5">
-                <label className="text-[9px] text-white/40 font-bold uppercase block text-center mb-1">
-                  CI Anverso {newRentalDocumentType === 'fisico' && <span className="text-white/30 font-normal">(Opcional)</span>}
-                </label>
-                <FileUploader
-                  onUpload={url => setNewRentalCustomerData(prev => ({...prev, documentoUrl: url}))}
-                  folder="customers"
-                  className="h-10 px-2 flex items-center justify-center gap-1 bg-black/40 border border-white/10 hover:border-brand-yellow/50 rounded-lg text-[9px] font-black text-white cursor-pointer w-full"
-                />
-                {newRentalCustomerData.documentoUrl && (
-                  <span className="text-[9px] text-emerald-400 font-bold block text-center mt-1">✓ Cargada</span>
-                )}
-              </div>
-              <div className="space-y-1 bg-white/5 p-3 rounded-xl border border-white/5">
-                <label className="text-[9px] text-white/40 font-bold uppercase block text-center mb-1">
-                  CI Reverso {newRentalDocumentType === 'fisico' && <span className="text-white/30 font-normal">(Opcional)</span>}
-                </label>
-                <FileUploader
-                  onUpload={url => setNewRentalCustomerData(prev => ({...prev, documentoReversoUrl: url}))}
-                  folder="customers"
-                  className="h-10 px-2 flex items-center justify-center gap-1 bg-black/40 border border-white/10 hover:border-brand-yellow/50 rounded-lg text-[9px] font-black text-white cursor-pointer w-full"
-                />
-                {newRentalCustomerData.documentoReversoUrl && (
-                  <span className="text-[9px] text-emerald-400 font-bold block text-center mt-1">✓ Cargada</span>
-                )}
-              </div>
-            </div>
+            <p className="rounded-xl border border-white/10 bg-black/20 p-3 text-[11px] leading-relaxed text-white/70">Las fotos de identificación se cargan desde «Completar cliente» mediante el almacenamiento privado por sucursal. No se crean enlaces públicos.</p>
           </div>
         )}
 
@@ -2216,15 +2157,10 @@ export default function AdminRentalsPage() {
 
         {newRentalFlow === 'immediate' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
           <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono válido o vincula una ficha existente. La dirección, el CI y las fotos pueden completarse después.</p></div>
-          <Input aria-label="Buscar cliente existente" placeholder="Buscar cliente por nombre, teléfono o CI" value={newRentalCustomerSearchQuery} onChange={event => setNewRentalCustomerSearchQuery(event.target.value)} className="border-white/10 bg-black/35 text-white" />
-          {newRentalCustomerSearchQuery.trim() && <select aria-label="Seleccionar cliente existente" value={newRentalSelectedCustomerId || ''} onChange={event => {
-            const customer = customers.find(candidate => candidate.id === event.target.value);
-            setNewRentalSelectedCustomerId(event.target.value || null);
-            if (customer) { setNewRentalQuickPhone(customer.phone); setNewRentalQuickName(customer.name); }
-          }} className="h-10 w-full rounded-xl border border-white/10 bg-black/35 px-3 text-xs text-white">
-            <option value="">Sin ficha / registrar después</option>
-            {filteredCustomersForWizard.slice(0, 30).map(customer => <option key={customer.id} value={customer.id} className="bg-brand-charcoal">{customer.name} · {customer.phone}</option>)}
-          </select>}
+          <Button type="button" variant="outline" onClick={() => openCustomerPicker('wizard')} className="h-10 w-full border-white/20 bg-black/30 font-bold text-white hover:bg-white/10 hover:text-white">
+            {newRentalSelectedCustomerId ? 'Cambiar cliente seleccionado' : 'Seleccionar cliente de la lista'}
+          </Button>
+          {newRentalSelectedCustomerId && (() => { const customer = customers.find(candidate => candidate.id === newRentalSelectedCustomerId); return customer ? <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs text-white"><strong>{customer.name}</strong><span className="ml-2 text-white/70">{customer.phone}</span><span className="ml-2 text-amber-200">{getCustomerOrigin(customer) === 'web' ? 'Cliente web' : getCustomerOrigin(customer) === 'manual' ? 'Registrado en tienda' : 'Origen no determinado'}</span><button type="button" className="ml-2 underline" onClick={() => { setNewRentalSelectedCustomerId(null); setNewRentalQuickPhone(''); setNewRentalQuickName(''); }}>Quitar</button></div> : null; })()}
           {!newRentalSelectedCustomerId && <div className="grid gap-2 sm:grid-cols-2">
             <Input aria-label="Teléfono del cliente para entrega inmediata" inputMode="tel" autoComplete="tel" placeholder="Teléfono válido (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
             <Input aria-label="Nombre del cliente para entrega inmediata" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
@@ -2402,7 +2338,6 @@ export default function AdminRentalsPage() {
               });
               setNewRentalCustomerMode('existing');
               setNewRentalSelectedCustomerId(null);
-              setNewRentalCustomerSearchQuery('');
               setNewRentalCustomerData({
                 name: '',
                 phone: '',
@@ -2702,7 +2637,7 @@ export default function AdminRentalsPage() {
                 {/* Actions bar */}
                 <div className="flex gap-1.5 shrink-0 w-full sm:w-auto justify-end items-center">
                   {g.customerPending && (
-                    <Button size="sm" onClick={() => { setPendingCustomerLinkCode(g.reservationCode); setLinkCustomerMode('existing'); setLinkCustomerId(''); setLinkCustomerQuery(''); setLinkCustomerError(''); }} className="h-9 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 text-[10px] font-black uppercase text-amber-200 hover:bg-amber-400/20">
+                    <Button size="sm" onClick={() => { setPendingCustomerLinkCode(g.reservationCode); setLinkCustomerMode('existing'); setLinkCustomerId(''); setLinkCustomerError(''); }} className="h-9 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 text-[10px] font-black uppercase text-amber-200 hover:bg-amber-400/20">
                       Completar cliente
                     </Button>
                   )}
@@ -3835,54 +3770,89 @@ export default function AdminRentalsPage() {
       </Dialog>
 
       <Dialog open={Boolean(pendingCustomerLinkCode)} onOpenChange={open => { if (!open && !linkCustomerSaving) setPendingCustomerLinkCode(''); }}>
-        <DialogContent className="max-w-lg border-white/10 bg-brand-charcoal p-5 text-white sm:p-6">
+        <DialogContent className="max-h-[88dvh] max-w-lg overflow-y-auto border-slate-300 bg-white p-5 text-slate-900 shadow-2xl sm:p-6">
           <DialogHeader>
-            <DialogTitle className="text-xl font-black">Alquiler creado · {pendingCustomerLinkCode}</DialogTitle>
-            <p className="text-sm text-white/65">La operación ya está registrada y entregada. Asocia una ficha existente o crea una con los datos reales que te proporcione el cliente.</p>
+            <DialogTitle className="text-xl font-black text-slate-950">Completar cliente · {pendingCustomerLinkCode}</DialogTitle>
+            <p className="text-sm leading-relaxed text-slate-600">La operación ya está registrada y entregada. Asocia una ficha existente o crea una ficha interna con los datos reales que te proporcione el cliente.</p>
           </DialogHeader>
-          <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-black/20 p-1">
-            <Button type="button" variant={linkCustomerMode === 'existing' ? 'default' : 'ghost'} onClick={() => setLinkCustomerMode('existing')} className={linkCustomerMode === 'existing' ? 'bg-brand-yellow font-black text-brand-black' : 'text-white'}>Cliente existente</Button>
-            <Button type="button" variant={linkCustomerMode === 'new' ? 'default' : 'ghost'} onClick={() => setLinkCustomerMode('new')} className={linkCustomerMode === 'new' ? 'bg-brand-yellow font-black text-brand-black' : 'text-white'}>Crear ficha</Button>
+          <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-100 p-1">
+            <Button type="button" variant={linkCustomerMode === 'existing' ? 'default' : 'ghost'} onClick={() => setLinkCustomerMode('existing')} className={linkCustomerMode === 'existing' ? 'bg-brand-yellow font-black text-brand-black' : 'text-slate-700 hover:bg-white hover:text-slate-950'}>Cliente existente</Button>
+            <Button type="button" variant={linkCustomerMode === 'new' ? 'default' : 'ghost'} onClick={() => setLinkCustomerMode('new')} className={linkCustomerMode === 'new' ? 'bg-brand-yellow font-black text-brand-black' : 'text-slate-700 hover:bg-white hover:text-slate-950'}>Crear ficha</Button>
           </div>
           {linkCustomerMode === 'existing' ? (
             <div className="space-y-3">
-              <Input aria-label="Buscar cliente" placeholder="Buscar por nombre, teléfono o CI…" value={linkCustomerQuery} onChange={event => setLinkCustomerQuery(event.target.value)} className="border-white/10 bg-black/30 text-white" />
-              <div className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-white/10 p-2">
-                {customers.filter(customer => `${customer.name} ${customer.phone} ${customer.ci}`.toLowerCase().includes(linkCustomerQuery.toLowerCase())).slice(0, 30).map(customer => (
-                  <button key={customer.id} type="button" onClick={() => setLinkCustomerId(customer.id)} className={`w-full rounded-lg p-3 text-left text-sm ${linkCustomerId === customer.id ? 'bg-brand-yellow/15 text-brand-yellow' : 'text-white hover:bg-white/5'}`}>
-                    <span className="block font-black">{customer.name}</span><span className="text-xs opacity-60">{customer.phone} · CI {customer.ci}</span>
-                  </button>
-                ))}
-              </div>
+              <Button type="button" variant="outline" onClick={() => openCustomerPicker('link', linkCustomerData.phone)} className="h-11 w-full border-slate-300 bg-white font-bold text-slate-900 hover:bg-slate-100 hover:text-slate-950">
+                {linkCustomerId ? 'Cambiar ficha seleccionada' : 'Seleccionar cliente de la lista'}
+              </Button>
+              {linkCustomerId && (() => { const customer = customers.find(candidate => candidate.id === linkCustomerId); return customer ? <div className="rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900"><strong>{customer.name}</strong><p className="mt-1 text-xs text-slate-700">Tel. {customer.phone} · {getCustomerOrigin(customer) === 'web' ? 'Cliente web' : getCustomerOrigin(customer) === 'manual' ? 'Registrado en tienda' : 'Origen no determinado'}</p>{customer.store && <p className="mt-1 text-xs text-slate-700">Sucursal: {customer.store}</p>}</div> : null; })()}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Input aria-label="Nombre completo del cliente" placeholder="Nombre completo *" value={linkCustomerData.name} onChange={event => setLinkCustomerData({ ...linkCustomerData, name: event.target.value })} className="border-white/10 bg-black/30 text-white" />
-              <Input aria-label="Teléfono del cliente" placeholder="Teléfono *" value={linkCustomerData.phone} onChange={event => setLinkCustomerData({ ...linkCustomerData, phone: event.target.value })} className="border-white/10 bg-black/30 text-white" />
-              <Input aria-label="CI del cliente" placeholder="CI *" value={linkCustomerData.ci} onChange={event => setLinkCustomerData({ ...linkCustomerData, ci: event.target.value })} className="border-white/10 bg-black/30 text-white" />
-              <Input aria-label="Correo del cliente" type="email" placeholder="Correo (opcional)" value={linkCustomerData.email} onChange={event => setLinkCustomerData({ ...linkCustomerData, email: event.target.value })} className="border-white/10 bg-black/30 text-white" />
+              <label className="space-y-1 text-xs font-bold text-slate-800">Nombre completo *<Input aria-label="Nombre completo del cliente" placeholder="Nombre completo" value={linkCustomerData.name} onChange={event => setLinkCustomerData({ ...linkCustomerData, name: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              <label className="space-y-1 text-xs font-bold text-slate-800">Teléfono *<Input aria-label="Teléfono del cliente" placeholder="Teléfono" value={linkCustomerData.phone} onChange={event => setLinkCustomerData({ ...linkCustomerData, phone: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              <label className="space-y-1 text-xs font-bold text-slate-800">CI (opcional)<Input aria-label="CI del cliente" placeholder="Solo si está disponible" value={linkCustomerData.ci} onChange={event => setLinkCustomerData({ ...linkCustomerData, ci: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              <label className="space-y-1 text-xs font-bold text-slate-800">Correo opcional<Input aria-label="Correo del cliente" type="email" placeholder="No requiere verificación" value={linkCustomerData.email} onChange={event => setLinkCustomerData({ ...linkCustomerData, email: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              <label className="space-y-1 text-xs font-bold text-slate-800">Nacionalidad (opcional)<Input aria-label="Nacionalidad del cliente" placeholder="Nacionalidad" value={linkCustomerData.nacionalidad} onChange={event => setLinkCustomerData({ ...linkCustomerData, nacionalidad: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              <label className="space-y-1 text-xs font-bold text-slate-800">Departamento (opcional)<Input aria-label="Departamento del cliente" placeholder="Departamento" value={linkCustomerData.departamento} onChange={event => setLinkCustomerData({ ...linkCustomerData, departamento: event.target.value })} className="border-slate-300 bg-white text-slate-950 placeholder:text-slate-500 focus-visible:ring-amber-500" /></label>
+              {!linkCustomerData.ci.trim() && <p className="col-span-full rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-900">La ficha quedará incompleta hasta añadir el CI. No se inventarán datos.</p>}
+              <div className="col-span-full space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3">
+                <p className="text-xs font-bold text-slate-800">Fotos privadas opcionales · JPG, PNG o WebP · máximo 10 MB comprimidas</p>
+                <p className="text-[11px] text-slate-600">No se generan enlaces públicos. Solo Administración autorizada de la sucursal puede consultar estos archivos.</p>
+                {([['autofoto', 'Foto de rostro'], ['documento', 'CI anverso'], ['documentoReverso', 'CI reverso']] as const).map(([label, title]) => (
+                  <label key={label} className="flex flex-col gap-1 text-xs font-semibold text-slate-800 sm:flex-row sm:items-center sm:justify-between">
+                    <span>{title} (opcional)</span>
+                    <input aria-label={title} type="file" accept="image/jpeg,image/png,image/webp" onChange={event => setLinkCustomerFiles(current => ({ ...current, [label]: event.target.files?.[0] || null }))}
+                      className="max-w-full text-xs text-slate-800 file:mr-2 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-2 file:font-bold file:text-slate-800 hover:file:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500" />
+                    {linkCustomerFiles[label] && <span className="truncate text-[10px] text-slate-600">{linkCustomerFiles[label]?.name}</span>}
+                  </label>
+                ))}
+              </div>
             </div>
           )}
-          {linkCustomerError && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{linkCustomerError}</p>}
+          {linkCustomerError && <div role="alert" className="space-y-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"><p>{linkCustomerError}</p>{linkCustomerMode === 'new' && /Ya existe una ficha con ese (teléfono|CI)/i.test(linkCustomerError) && <Button type="button" variant="outline" onClick={() => openCustomerPicker('link', linkCustomerData.phone || linkCustomerData.ci)} className="border-red-300 bg-white text-red-900 hover:bg-red-100">Seleccionar ficha existente</Button>}</div>}
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Button type="button" variant="ghost" disabled={linkCustomerSaving} onClick={() => setPendingCustomerLinkCode('')} className="flex-1 border border-white/10 text-white">Registrar después</Button>
-            <Button type="button" disabled={linkCustomerSaving || (linkCustomerMode === 'existing' ? !linkCustomerId : !linkCustomerData.name.trim() || !linkCustomerData.phone.trim() || !linkCustomerData.ci.trim())} onClick={async () => {
+            <Button type="button" variant="outline" disabled={linkCustomerSaving} onClick={() => setPendingCustomerLinkCode('')} className="flex-1 border-slate-300 bg-white text-slate-900 hover:bg-slate-100 hover:text-slate-950">Registrar después</Button>
+            <Button type="button" disabled={linkCustomerSaving || (linkCustomerMode === 'existing' ? !linkCustomerId : !linkCustomerData.name.trim() || !linkCustomerData.phone.trim())} onClick={async () => {
               setLinkCustomerSaving(true);
               setLinkCustomerError('');
+              let linkedCustomerId = linkedCustomerForPending?.reservationCode === pendingCustomerLinkCode ? linkedCustomerForPending.customerId : '';
               try {
-                const customer = linkCustomerMode === 'existing' ? { id: linkCustomerId } : linkCustomerData;
-                await associateManualRentalCustomer(pendingCustomerLinkCode, customer);
+                if (!linkedCustomerId) {
+                  const customer = linkCustomerMode === 'existing' ? { id: linkCustomerId } : linkCustomerData;
+                  const result = await associateManualRentalCustomer(pendingCustomerLinkCode, customer);
+                  linkedCustomerId = result.customerId;
+                  setLinkedCustomerForPending({ reservationCode: pendingCustomerLinkCode, customerId: linkedCustomerId });
+                }
+                if (linkCustomerMode === 'new') {
+                  for (const label of ['autofoto', 'documento', 'documentoReverso'] as const) {
+                    const file = linkCustomerFiles[label];
+                    if (!file) continue;
+                    await uploadManualCustomerPrivateFile(linkedCustomerId, label, file);
+                    setLinkCustomerFiles(current => ({ ...current, [label]: null }));
+                  }
+                }
                 alert(`Cliente asociado al alquiler ${pendingCustomerLinkCode}.`);
                 setPendingCustomerLinkCode('');
+                setLinkedCustomerForPending(null);
               } catch (error) {
-                setLinkCustomerError(error instanceof Error ? error.message : 'No se pudo asociar el cliente.');
+                const message = error instanceof Error ? error.message : 'No se pudo asociar el cliente.';
+                setLinkCustomerError(linkedCustomerId
+                  ? `La ficha quedó asociada al alquiler, pero no se pudieron guardar todos los archivos privados. ${message} Puedes reintentar sin duplicar la ficha.`
+                  : message);
               } finally {
                 setLinkCustomerSaving(false);
               }
-            }} className="flex-1 bg-brand-yellow font-black text-brand-black hover:bg-white">{linkCustomerSaving ? 'Guardando…' : linkCustomerMode === 'new' ? 'Registrar ahora' : 'Asociar ahora'}</Button>
+            }} className="flex-1 bg-amber-400 font-black text-slate-950 hover:bg-amber-300 focus-visible:ring-2 focus-visible:ring-amber-700">{linkCustomerSaving ? 'Guardando…' : linkCustomerMode === 'new' ? 'Registrar ficha' : 'Asociar cliente'}</Button>
           </div>
         </DialogContent>
       </Dialog>
+      <CustomerPickerDialog
+        open={customerPickerOpen}
+        customers={customers}
+        initialSearch={customerPickerInitialSearch}
+        onOpenChange={setCustomerPickerOpen}
+        onSelect={selectCustomerFromPicker}
+      />
     </div>
   );
 }

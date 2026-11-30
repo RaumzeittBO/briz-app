@@ -50,6 +50,9 @@ async function seed(): Promise<void> {
         });
         await setDoc(doc(db, 'rentalPaymentMovements', 'movement-cbba'), { id: 'movement-cbba', store: 'cochabamba', reservationCode: 'TEST-001', type: 'receipt', amount: 10 });
         await setDoc(doc(db, 'customers', 'legacy-customer'), { id: 'legacy-customer', password: 'test-hash' });
+        await setDoc(doc(db, 'customers', 'manual-customer-files-cbba'), { id: 'manual-customer-files-cbba', name: 'Internal fixture', phone: '70000001', ci: '', store: 'cochabamba', registrationSource: 'manual', profileStatus: 'incomplete' });
+        await setDoc(doc(db, 'customers', 'manual-customer-files-lpz'), { id: 'manual-customer-files-lpz', name: 'Internal branch fixture', phone: '70000002', ci: '', store: 'lapaz', registrationSource: 'manual', profileStatus: 'incomplete' });
+        await setDoc(doc(db, 'customers', 'web-customer-files'), { id: 'web-customer-files', authUid: 'web-customer-files', name: 'Web fixture', phone: '70000003', ci: 'WEB-03', store: 'cochabamba', registrationSource: 'web' });
         await setDoc(doc(db, 'serviceOrders', 'workshop-order'), { id: 'workshop-order', store: 'cochabamba', status: 'Recibido' });
         await setDoc(doc(db, 'serviceOrders', 'workshop-order-lpz'), { id: 'workshop-order-lpz', store: 'lapaz', status: 'Recibido' });
         await setDoc(doc(db, 'serviceOrders', 'briz-maintenance-order'), { id: 'briz-maintenance-order', store: 'cochabamba', status: 'Recibido', ownership: 'briz', inventoryItemId: 'bike-cbba', maintenanceQuantity: 1 });
@@ -127,6 +130,16 @@ try {
     await test('admin can read private rentals while legacy customer data stays behind a sanitizer', async () => {
         await assertSucceeds(getDoc(doc(admin.firestore(), 'rentals', 'private-rental')));
         await assertFails(getDoc(doc(admin.firestore(), 'customers', 'legacy-customer')));
+    });
+    await test('customer origin is reserved for server-created web identities and immutable in scoped staff writes', async () => {
+        await assertSucceeds(setDoc(doc(manager.firestore(), 'customers', 'manual-customer-created-by-manager'), {
+            id: 'manual-customer-created-by-manager', name: 'Store profile', phone: '70000004', ci: '', store: 'cochabamba', registrationSource: 'manual', profileStatus: 'incomplete',
+        }));
+        await assertFails(setDoc(doc(manager.firestore(), 'customers', 'forged-web-customer'), {
+            id: 'forged-web-customer', name: 'Forged web', phone: '70000005', ci: '', store: 'cochabamba', registrationSource: 'web',
+        }));
+        await assertFails(updateDoc(doc(manager.firestore(), 'customers', 'manual-customer-created-by-manager'), { registrationSource: 'web' }));
+        await assertFails(updateDoc(doc(manager.firestore(), 'customers', 'web-customer-files'), { registrationSource: 'manual' }));
     });
     await test('BRIZ fleet maintenance records can only be created or changed through server transactions', async () => {
         await assertFails(setDoc(doc(admin.firestore(), 'serviceOrders', 'forged-briz-maintenance'), {
@@ -372,6 +385,12 @@ try {
         await assertFails(anonymous.storage().ref('customerUploads/customer-1/id-front.jpg').getDownloadURL());
     });
     await test('Storage enforces customer ownership, upload type/size, admin assets, service-order scope, replacement and deletion', async () => {
+        const internalPhoto = manager.storage().ref('customerUploads/manual/manual-customer-files-cbba/documento_a1.jpg');
+        await assertFails(internalPhoto.putString('private-test-photo', 'raw', { contentType: 'image/jpeg' }));
+        await assertFails(internalPhoto.getDownloadURL());
+        await assertFails(otherStoreManager.storage().ref('customerUploads/manual/manual-customer-files-cbba/other_store.png').putString('photo', 'raw', { contentType: 'image/png' }));
+        await assertFails(manager.storage().ref('customerUploads/manual/manual-customer-files-lpz/other_store.png').putString('photo', 'raw', { contentType: 'image/png' }));
+        await assertFails(manager.storage().ref('customerUploads/manual/web-customer-files/forbidden.png').putString('photo', 'raw', { contentType: 'image/png' }));
         const customer = env.authenticatedContext('customer-1');
         const otherCustomer = env.authenticatedContext('customer-2');
         const ownRef = customer.storage().ref('customerUploads/customer-1/profile.png');
