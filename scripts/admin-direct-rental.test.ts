@@ -126,14 +126,14 @@ console.log('Testing Admin Direct Rental (Counter Walk-in, Future Booking, Docum
 // Test 4: The immediate flow is a two-screen counter workflow, independent of customer registration.
 {
     const page = readFileSync('src/pages/admin/AdminRentalsPage.tsx', 'utf8');
-    assert.ok(page.includes("const customerMode = newRentalFlow === 'immediate' ? 'pending' : newRentalCustomerMode;"));
+    assert.match(page, /const customerMode = newRentalFlow === 'immediate'[\s\S]*\? \(newRentalSelectedCustomerId \? 'existing' : 'pending'\)[\s\S]*: newRentalCustomerMode;/);
     assert.ok(page.includes("{ step: 1, label: '1. Productos y datos' }"));
     assert.ok(page.includes("{ step: 2, label: '2. Confirmación y entrega' }"));
     assert.ok(page.includes("newRentalFlow === 'immediate' ? renderStep4() : renderStep2()"));
     assert.ok(page.includes('aria-label="Hora de retiro"'));
     assert.ok(page.includes('aria-label="Duración de alquiler"'));
     assert.ok(page.includes('Custodia del documento'));
-    assert.ok(page.includes("linkCustomerMode === 'new' ? 'Registrar ahora' : 'Asociar ahora'"));
+    assert.ok(page.includes("linkCustomerMode === 'new' ? 'Registrar ficha' : 'Asociar cliente'"));
     assert.ok(page.includes('Registrar después'));
 }
 

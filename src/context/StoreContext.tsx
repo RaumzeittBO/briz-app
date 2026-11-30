@@ -6,6 +6,7 @@ import {
     updateDoc,
     deleteDoc,
     getDoc,
+    getDocs,
     onSnapshot,
     query,
     orderBy,
@@ -42,7 +43,7 @@ import { savePublicBusinessConfig } from '../lib/publicBusinessSettings';
 import { addInventoryCategory } from '../lib/inventoryCategories';
 import { beginCustomerRegistration, sendCustomerVerificationEmail as sendCustomerVerificationEmailBackend, createCustomerProfile as createCustomerProfileBackend, completeCustomerProfile as completeCustomerProfileBackend, getMyRentals as getMyRentalsBackend, getAdminCustomers as getAdminCustomersBackend, createRentalGroup as createRentalGroupBackend, createServiceOrder as createServiceOrderBackend, createBrizMaintenanceOrder, updateBrizMaintenanceOrder, releaseBrizMaintenanceOrder, releaseUnlinkedMaintenanceStock as releaseUnlinkedMaintenanceStockBackend, reconcileInventoryMaintenanceDiscrepancy as reconcileInventoryMaintenanceDiscrepancyBackend, adjustInventoryStock as adjustInventoryStockBackend, type CustomerRecoveryFiles, type PublicCustomerProfile, type ReservationGroupInput } from '../lib/backend';
 import { calculateProductRentalPrice } from '../lib/rentalPricing';
-import { findInventoryDraftConflicts } from '../lib/inventoryDraft';
+import { InventoryDraftConflictError, findInventoryDraftConflicts, reconcileInventoryDraftPatch, type WheelSizeDraftConflict } from '../lib/inventoryDraft';
 
 const CUSTOMER_VERIFICATION_EMAIL_KEY = 'briz_customer_verification_email';
 
@@ -57,6 +58,8 @@ import {
     getComboAvailabilityForInterval as calcComboAvailForInterval,
     getComboAvailabilityDiagnostics,
     findComboComponentItem,
+    getRentalInventoryDemands,
+    isRentalActiveOrPending,
     type ComboAvailabilityReport,
 } from '../lib/rentalAvailability';
 
@@ -427,6 +430,7 @@ interface StoreContextType {
     // Inventory CRUD
     addInventoryItem: (item: InventoryItem) => Promise<void>;
     updateInventoryItem: (id: string, item: Partial<InventoryItem>, expected?: Partial<InventoryItem>) => Promise<void>;
+    getInventoryItem: (id: string) => Promise<InventoryItem | null>;
     adjustInventoryStock: (id: string, delta: number, wheelSize?: string) => Promise<void>;
     deleteInventoryItem: (id: string) => Promise<void>;
 
@@ -1183,44 +1187,133 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
     const updateInventoryItem = async (id: string, updates: Partial<InventoryItem>, expected?: Partial<InventoryItem>) => {
         const itemRef = doc(db, 'inventory', id);
         const auditRef = doc(collection(db, 'inventoryStockAudits'));
-        await runTransaction(db, async (transaction) => {
+        const requestedWheelSizes = Array.isArray(updates.wheelSizes) ? updates.wheelSizes : undefined;
+        const openedSizeSet = new Set((expected?.wheelSizes || []).map(wheel => wheel.size));
+        const nextSizeSet = new Set((requestedWheelSizes || []).map(wheel => wheel.size));
+        const removalSizes = expected?.hasWheelSizes && requestedWheelSizes
+            ? [...openedSizeSet].filter(size => !nextSizeSet.has(size))
+            : expected?.hasWheelSizes && updates.hasWheelSizes === false
+                ? [...openedSizeSet]
+                : [];
+        const removalLocks: Array<{ size: string; ref: ReturnType<typeof doc>; revision: number }> = [];
+        if (removalSizes.length > 0) {
+            const preliminary = await getDoc(itemRef);
+            if (!preliminary.exists()) throw new Error('El producto ya no existe en el inventario.');
+            const preliminaryItem = preliminary.data() as InventoryItem;
+            const store = String(preliminaryItem.store || (adminStoreScope === 'all' ? '' : adminStoreScope));
+            if (!store) throw new Error('No se pudo verificar la sucursal del producto para eliminar aros con seguridad.');
+            const lockReferences = await Promise.all(removalSizes.map(async (wheelSize) => {
+                const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${id}\0${wheelSize}`));
+                const lockId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+                return { size: wheelSize, ref: doc(db, '_availabilityLocks', lockId) };
+            }));
+            const [lockSnapshots, rentalSnapshot, busySlotSnapshot] = await Promise.all([
+                Promise.all(lockReferences.map(reference => getDoc(reference.ref))),
+                getDocs(query(collection(db, 'rentals'), where('store', '==', store))),
+                getDocs(query(collection(db, 'rentals_busy_slots'), where('itemId', '==', id))),
+            ]);
+            lockReferences.forEach((reference, index) => removalLocks.push({
+                ...reference,
+                revision: Number(lockSnapshots[index].data()?.revision) || 0,
+            }));
+            const currentInventory = [...inventory.filter(item => item.id !== id), { ...preliminaryItem, id }];
+            const activeRental = rentalSnapshot.docs.find(snapshot => {
+                const data = snapshot.data();
+                if (!isRentalActiveOrPending(String(data.status || ''))) return false;
+                const rental = {
+                    productType: data.productType === 'combo' ? 'combo' as const : 'single' as const,
+                    productId: String(data.productId || ''),
+                    quantity: Number(data.quantity) || 0,
+                    ...(typeof data.selectedWheelSize === 'string' ? { selectedWheelSize: data.selectedWheelSize } : {}),
+                    ...(Array.isArray(data.componentSelections) ? { componentSelections: data.componentSelections } : {}),
+                };
+                return getRentalInventoryDemands(rental, currentInventory, combos)
+                    .some(demand => demand.itemId === id && removalSizes.includes(String(demand.wheelSize || '')));
+            });
+            if (activeRental) {
+                const rentalData = activeRental.data();
+                const wheelSize = getRentalInventoryDemands({
+                    productType: rentalData.productType === 'combo' ? 'combo' : 'single',
+                    productId: String(rentalData.productId || ''), quantity: Number(rentalData.quantity) || 0,
+                    ...(typeof rentalData.selectedWheelSize === 'string' ? { selectedWheelSize: rentalData.selectedWheelSize } : {}),
+                    ...(Array.isArray(rentalData.componentSelections) ? { componentSelections: rentalData.componentSelections } : {}),
+                }, currentInventory, combos).find(demand => demand.itemId === id && removalSizes.includes(String(demand.wheelSize || '')))?.wheelSize;
+                throw new Error(`No puedes eliminar el aro ${wheelSize || ''}: tiene una reserva o alquiler activo (${String(rentalData.reservationCode || activeRental.id)}).`);
+            }
+            const activeSlot = busySlotSnapshot.docs.find(slot => removalSizes.includes(String(slot.get('wheelSize') || ''))
+                && ['pending', 'Pendiente', 'confirmed', 'Confirmado', 'delivered', 'Entregado'].includes(String(slot.get('status') || '')));
+            if (activeSlot) throw new Error(`No puedes eliminar el aro ${String(activeSlot.get('wheelSize'))}: todavía tiene un turno de alquiler activo.`);
+        }
+        const transactionResult = await runTransaction(db, async (transaction) => {
             const snapshot = await transaction.get(itemRef);
             if (!snapshot.exists()) throw new Error('El producto ya no existe en el inventario.');
             const current = snapshot.data() as InventoryItem;
-            const patch: Partial<InventoryItem> = { ...updates };
+            const removalLockSnapshots = await Promise.all(removalLocks.map(lock => transaction.get(lock.ref)));
+            const changedLock = removalLocks.find((lock, index) => (Number(removalLockSnapshots[index].data()?.revision) || 0) !== lock.revision);
+            if (changedLock) throw new InventoryDraftConflictError([
+                { field: 'remove', wheelSize: changedLock.size, openedValue: 'sin cambio de reserva', currentValue: 'la actividad de alquiler cambió', attemptedValue: 'eliminar aro' },
+            ], current as unknown as Record<string, unknown>);
+            let patch: Partial<InventoryItem> = { ...updates };
+            let removedWheelSizes: string[] = [];
+            let conflicts: WheelSizeDraftConflict[] = [];
             if (expected) {
-                const conflicts = findInventoryDraftConflicts(expected, current, patch);
-                if (conflicts.length > 0) {
-                    throw new Error(`Este producto cambió mientras lo editabas (${conflicts.join(', ')}). Cierra el editor, vuelve a abrir el producto y revisa los cambios.`);
-                }
+                const reconciliation = reconcileInventoryDraftPatch(expected, current, patch);
+                conflicts = reconciliation.conflicts;
+                patch = reconciliation.patch as Partial<InventoryItem>;
+                removedWheelSizes = reconciliation.removedWheelSizes;
+            }
+            const disablesWheelStock = current.hasWheelSizes && patch.hasWheelSizes === false;
+            const removedResources = disablesWheelStock
+                ? (current.wheelSizes || []).map(wheel => wheel.size)
+                : removedWheelSizes;
+            if (removedResources.length > 0 || disablesWheelStock) {
+                const hasUnits = (current.wheelSizes || []).some(wheel => removedResources.includes(wheel.size)
+                    && (Number(wheel.stock) > 0 || Number(wheel.maintenanceStock) > 0));
+                if (hasUnits) throw new Error('No puedes eliminar un aro que todavía tiene unidades disponibles o en mantenimiento.');
             }
             // Maintenance counts can only move through the workshop callables.
             delete patch.maintenanceStock;
-            if (updates.wheelSizes && current.wheelSizes) {
-                const removedWithMaintenance = current.wheelSizes.some(entry => Number(entry.maintenanceStock || 0) > 0
-                    && !updates.wheelSizes?.some(next => next.size === entry.size));
-                if (removedWithMaintenance) throw new Error('No puedes quitar un aro que todavía tiene unidades en mantenimiento.');
-                patch.wheelSizes = updates.wheelSizes.map((wheel) => {
-                    const existing = current.wheelSizes?.find((entry) => entry.size === wheel.size);
-                    return { ...wheel, ...(existing?.maintenanceStock !== undefined ? { maintenanceStock: existing.maintenanceStock } : {}) };
+            if (patch.wheelSizes) {
+                const validationError = patch.wheelSizes.some(wheel => !Number.isInteger(Number(wheel.stock)) || Number(wheel.stock) < 0)
+                    ? 'El stock de cada aro debe ser un número entero igual o mayor que cero.' : '';
+                if (validationError) throw new Error(validationError);
+                // Reconciliation already starts from the latest server array; reassert protected counts here.
+                patch.wheelSizes = patch.wheelSizes.map(wheel => {
+                    const existing = current.wheelSizes?.find(entry => entry.size === wheel.size);
+                    return { ...wheel, ...(existing?.maintenanceStock !== undefined ? { maintenanceStock: existing.maintenanceStock } : { maintenanceStock: 0 }) };
                 });
             }
             const nextItem = { ...current, ...patch };
             const nextWheels = (patch.wheelSizes || []).map(({ size, stock }) => ({ size, stock })).sort((a, b) => a.size.localeCompare(b.size));
             const currentWheels = (current.wheelSizes || []).map(({ size, stock }) => ({ size, stock })).sort((a, b) => a.size.localeCompare(b.size));
-            const stockChanged = (updates.stock !== undefined && Number(updates.stock) !== Number(current.stock))
-                || Boolean(updates.wheelSizes && JSON.stringify(nextWheels) !== JSON.stringify(currentWheels));
-            transaction.update(itemRef, patch);
+            const stockChanged = (patch.stock !== undefined && Number(patch.stock) !== Number(current.stock))
+                || Boolean(patch.wheelSizes && JSON.stringify(nextWheels) !== JSON.stringify(currentWheels));
+            if (Object.keys(patch).length > 0) transaction.update(itemRef, patch);
             if (stockChanged) transaction.set(auditRef, {
                 itemId: id,
                 store: patch.store || current.store || (adminStoreScope === 'all' ? 'principal' : adminStoreScope),
                 actorUid: auth.currentUser?.uid || '',
                 action: 'stock_adjustment',
-                before: current.hasWheelSizes ? (current.wheelSizes || []).map(({ size, stock, maintenanceStock }) => ({ size, stock, maintenanceStock: Number(maintenanceStock) || 0 })) : { stock: Number(current.stock) || 0, maintenanceStock: Number(current.maintenanceStock) || 0 },
-                after: nextItem.hasWheelSizes ? (nextItem.wheelSizes || []).map(({ size, stock, maintenanceStock }) => ({ size, stock, maintenanceStock: Number(maintenanceStock) || 0 })) : { stock: Number(nextItem.stock) || 0, maintenanceStock: Number(current.maintenanceStock) || 0 },
+                before: current.hasWheelSizes
+                    ? { wheelSizes: (current.wheelSizes || []).map(({ size, stock, maintenanceStock }) => ({ size, stock, maintenanceStock: Number(maintenanceStock) || 0 })) }
+                    : { stock: Number(current.stock) || 0, maintenanceStock: Number(current.maintenanceStock) || 0 },
+                after: nextItem.hasWheelSizes
+                    ? { wheelSizes: (nextItem.wheelSizes || []).map(({ size, stock, maintenanceStock }) => ({ size, stock, maintenanceStock: Number(maintenanceStock) || 0 })) }
+                    : { stock: Number(nextItem.stock) || 0, maintenanceStock: Number(current.maintenanceStock) || 0 },
                 createdAt: serverTimestamp(),
             });
+            return {
+                conflicts,
+                currentItem: { ...current, ...patch } as unknown as Record<string, unknown>,
+            };
         });
+        if (transactionResult.conflicts.length > 0) {
+            throw new InventoryDraftConflictError(transactionResult.conflicts, transactionResult.currentItem);
+        }
+    };
+    const getInventoryItem = async (id: string): Promise<InventoryItem | null> => {
+        const snapshot = await getDoc(doc(db, 'inventory', id));
+        return snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() } as InventoryItem) : null;
     };
     const adjustInventoryStock = (id: string, delta: number, wheelSize?: string) => adjustInventoryStockBackend(id, delta, wheelSize);
     const deleteInventoryItem = async (id: string) => {
@@ -1632,7 +1725,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
         adminStoreScope,
         inventory, combos, rentals, rentalPaymentMovements, sales, customers, serviceOrders, isLoaded,
         rentalSettings, rentalSettingsLoaded, rentalSettingsLoadError, updateRentalSettings, publicBusinessConfig, updatePublicBusinessConfig,
-        addInventoryItem, updateInventoryItem, deleteInventoryItem, adjustInventoryStock,
+        addInventoryItem, updateInventoryItem, getInventoryItem, deleteInventoryItem, adjustInventoryStock,
         addCombo, updateCombo, deleteCombo,
         confirmRental, confirmRentalGroup, deliverRentalGroup,
         cancelRental, cancelRentalGroup, returnRental, returnRentalGroup,

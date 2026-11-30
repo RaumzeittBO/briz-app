@@ -13,7 +13,8 @@ import { FileUploader } from '@/components/ui/file-uploader';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
-import { createInventoryDraftPatch, getInventoryContentFieldsToClear } from '@/lib/inventoryDraft';
+import { InventoryDraftConflictError, createInventoryDraftPatch, getInventoryContentFieldsToClear, rebaseInventoryDraftAfterConflict, type WheelSizeDraftConflict } from '@/lib/inventoryDraft';
+import { InventoryDraftConflictDialog } from '@/components/admin/InventoryDraftConflictDialog';
 
 const WHEEL_OPTIONS = ['12','16','20','24','26','27','28','29'];
 type EditableWheelSize = Omit<WheelSizeEntry, 'stock'> & { stock: number | '' };
@@ -85,7 +86,7 @@ function normalizeInventoryDraft(draft: any) {
 
 export default function AdminShopPage() {
   const { 
-    inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, 
+    inventory, addInventoryItem, updateInventoryItem, getInventoryItem, deleteInventoryItem, adjustInventoryStock,
     shopCategories, addShopCategory, deleteShopCategory, updateShopCategory, reorderShopCategories,
     categoryTranslations, updateCategoryTranslation
   } = useStore();
@@ -98,6 +99,10 @@ export default function AdminShopPage() {
   const [pendingImageUploads, setPendingImageUploads] = useState(0);
   const [savingDraft, setSavingDraft] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [draftConflict, setDraftConflict] = useState<InventoryDraftConflictError | null>(null);
+  const [draftConflictBusy, setDraftConflictBusy] = useState(false);
+  const [draftConflictError, setDraftConflictError] = useState('');
+  const [draftNotice, setDraftNotice] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<{id:string; name:string} | null>(null);
 
   const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
@@ -129,6 +134,9 @@ export default function AdminShopPage() {
     setEditBaseline(null);
     setPendingImageUploads(0);
     setSaveError('');
+    setDraftConflict(null);
+    setDraftConflictError('');
+    setDraftNotice('');
     setModal({open:true,mode:'add',type});
   };
   const openEdit = (item: any, type: 'bike'|'accessory') => {
@@ -137,6 +145,9 @@ export default function AdminShopPage() {
     setEditBaseline(snapshot);
     setPendingImageUploads(0);
     setSaveError('');
+    setDraftConflict(null);
+    setDraftConflictError('');
+    setDraftNotice('');
     setModal({open:true,mode:'edit',type});
   };
 
@@ -154,12 +165,16 @@ export default function AdminShopPage() {
     setEditItem(null);
     setEditBaseline(null);
     setSaveError('');
+    setDraftConflict(null);
+    setDraftConflictError('');
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editItem || pendingImageUploads > 0 || savingDraft) return;
     setSaveError('');
+    setDraftConflictError('');
+    setDraftNotice('');
     setSavingDraft(true);
     try {
       if (modal.mode === 'add') {
@@ -182,9 +197,58 @@ export default function AdminShopPage() {
       setEditItem(null);
       setEditBaseline(null);
     } catch (err) {
-      setSaveError(`Error al guardar producto: ${err instanceof Error ? err.message : String(err)}`);
+      if (err instanceof InventoryDraftConflictError) {
+        setDraftConflict(err);
+      } else {
+        setSaveError(`Error al guardar producto: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setSavingDraft(false);
+    }
+  };
+
+  const useServerInventoryValues = async () => {
+    if (!draftConflict || !editItem || !editBaseline) return;
+    setDraftConflictBusy(true);
+    setDraftConflictError('');
+    try {
+      const current = await getInventoryItem(editItem.id);
+      if (!current) throw new Error('No se encontró el producto en el servidor.');
+      setEditItem(rebaseInventoryDraftAfterConflict(editBaseline, editItem, current as ShopDraft, draftConflict.conflicts));
+      setEditBaseline(current as ShopDraft);
+      setDraftConflict(null);
+      setDraftNotice('Se actualizaron los valores del servidor. Revisa el formulario; tus cambios no conflictivos se conservaron.');
+    } catch (error) {
+      setDraftConflictError(error instanceof Error ? error.message : 'No se pudieron actualizar los valores del servidor.');
+    } finally {
+      setDraftConflictBusy(false);
+    }
+  };
+
+  const applyManualInventoryDelta = async (conflict: WheelSizeDraftConflict) => {
+    if (!draftConflict || !editItem || !editBaseline || !conflict.wheelSize) return;
+    const delta = Number(conflict.attemptedValue) - Number(conflict.openedValue);
+    if (!Number.isInteger(delta) || delta === 0) return;
+    setDraftConflictBusy(true);
+    setDraftConflictError('');
+    try {
+      await adjustInventoryStock(editItem.id, delta, conflict.wheelSize);
+      const current = await getInventoryItem(editItem.id);
+      if (!current) throw new Error('No se encontró el producto después del ajuste.');
+      const remaining = draftConflict.conflicts.filter(candidate => candidate !== conflict);
+      const rebased = rebaseInventoryDraftAfterConflict(editBaseline, editItem, current as ShopDraft, draftConflict.conflicts);
+      setEditItem(rebased);
+      setEditBaseline(current as ShopDraft);
+      if (remaining.length > 0) {
+        setDraftConflict(new InventoryDraftConflictError(remaining, current as unknown as Record<string, unknown>));
+      } else {
+        setDraftConflict(null);
+        setDraftNotice(`Se aplicó y auditó el ajuste de ${delta > 0 ? '+' : ''}${delta} unidades al aro ${conflict.wheelSize}. Revisa y guarda los demás cambios.`);
+      }
+    } catch (error) {
+      setDraftConflictError(error instanceof Error ? error.message : 'No se pudo aplicar el ajuste manual.');
+    } finally {
+      setDraftConflictBusy(false);
     }
   };
 
@@ -341,7 +405,7 @@ export default function AdminShopPage() {
                         </td>
                         <td className="p-4 text-right">
                           <div className="flex justify-end gap-1.5">
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(bike, 'bike')} className="w-8 h-8 rounded-xl text-brand-charcoal/60 hover:bg-brand-yellow/15 hover:text-brand-charcoal">
+                            <Button variant="ghost" size="icon" aria-label={`Editar ${bike.name}`} onClick={() => openEdit(bike, 'bike')} className="w-8 h-8 rounded-xl text-brand-charcoal/60 hover:bg-brand-yellow/15 hover:text-brand-charcoal">
                               <Edit className="w-4 h-4" />
                             </Button>
                             <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm({id: bike.id, name: bike.name})} className="w-8 h-8 rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600">
@@ -410,7 +474,7 @@ export default function AdminShopPage() {
                       </td>
                       <td className="p-4 text-right">
                         <div className="flex justify-end gap-1.5">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(acc, 'accessory')} className="w-8 h-8 rounded-xl text-brand-charcoal/60 hover:bg-brand-yellow/15 hover:text-brand-charcoal">
+                          <Button variant="ghost" size="icon" aria-label={`Editar ${acc.name}`} onClick={() => openEdit(acc, 'accessory')} className="w-8 h-8 rounded-xl text-brand-charcoal/60 hover:bg-brand-yellow/15 hover:text-brand-charcoal">
                             <Edit className="w-4 h-4" />
                           </Button>
                           <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm({id: acc.id, name: acc.name})} className="w-8 h-8 rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600">
@@ -709,6 +773,8 @@ export default function AdminShopPage() {
               </div>
             </div>
 
+            {draftNotice && <p role="status" className="mx-6 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm font-semibold text-emerald-200">{draftNotice}</p>}
+
             {/* Modal Footer */}
             <div className="p-6 border-t border-white/10 flex justify-end gap-3 bg-black/15">
               {saveError && <p role="alert" className="mr-auto max-w-xl self-center text-sm font-bold text-red-300">{saveError}</p>}
@@ -722,6 +788,17 @@ export default function AdminShopPage() {
           </form>
         </div>
       )}
+
+      <InventoryDraftConflictDialog
+        open={Boolean(draftConflict)}
+        itemName={String(editItem?.name || 'Producto de tienda')}
+        conflicts={draftConflict?.conflicts || []}
+        busy={draftConflictBusy}
+        error={draftConflictError}
+        onOpenChange={open => { if (!open) { setDraftConflict(null); setDraftConflictError(''); } }}
+        onUseServerValues={useServerInventoryValues}
+        onApplyManualDelta={applyManualInventoryDelta}
+      />
 
       {/* DELETE CONFIRM DIALOG */}
       {deleteConfirm && (

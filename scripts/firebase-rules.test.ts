@@ -43,6 +43,7 @@ async function seed(): Promise<void> {
         await setDoc(doc(db, 'inventory', 'bike-cbba'), { id: 'bike-cbba', store: 'cochabamba', stock: 4 });
         await setDoc(doc(db, 'inventory', 'bike-la-paz'), { id: 'bike-la-paz', store: 'lapaz', stock: 3 });
         await setDoc(doc(db, 'inventory', 'manager-delete'), { id: 'manager-delete', store: 'cochabamba', stock: 1 });
+        await setDoc(doc(db, '_availabilityLocks', 'rim-lock-test'), { revision: 4, updatedAt: Timestamp.now() });
         await setDoc(doc(db, 'inventory', 'public-shop-item'), { id: 'public-shop-item', stock: 6, salePrice: 20 });
         await setDoc(doc(db, 'rentals', 'private-rental'), {
             id: 'private-rental', store: 'cochabamba', customerName: 'Test only',
@@ -91,6 +92,15 @@ try {
     const mechanic = env.authenticatedContext('mechanic');
     const viewer = env.authenticatedContext('viewer');
     const disabled = env.authenticatedContext('disabled');
+
+    await test('wheel availability locks expose revisions only to active admin and manager roles', async () => {
+        await assertSucceeds(getDoc(doc(admin.firestore(), '_availabilityLocks', 'rim-lock-test')));
+        await assertSucceeds(getDoc(doc(manager.firestore(), '_availabilityLocks', 'rim-lock-test')));
+        await assertSucceeds(getDoc(doc(otherStoreManager.firestore(), '_availabilityLocks', 'rim-lock-test')));
+        await assertFails(getDoc(doc(viewer.firestore(), '_availabilityLocks', 'rim-lock-test')));
+        await assertFails(getDocs(collection(manager.firestore(), '_availabilityLocks')));
+        await assertFails(setDoc(doc(manager.firestore(), '_availabilityLocks', 'forged-lock'), { revision: 99 }));
+    });
 
     await test('rental accessory categories are persisted, case-insensitive and available to public catalog readers', async () => {
         const adminDb = admin.firestore();
