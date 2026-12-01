@@ -189,8 +189,8 @@ export async function listFreeTimeRentals(): Promise<{ sessions: FreeTimeSession
     return result.data;
 }
 
-export async function finishFreeTimeRental(input: { sessionId: string; idempotencyKey: string; damaged: boolean; conditionNotes?: string; documentReturned?: boolean }): Promise<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string; total?: number; pricing?: Record<string, unknown> }> {
-    const result = await httpsCallable<typeof input, { duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string; total?: number; pricing?: Record<string, unknown> }>(functions, 'finishFreeTimeRental')(input);
+export async function finishFreeTimeRental(input: { sessionId: string; idempotencyKey: string; damaged: boolean; conditionNotes?: string; documentReturned?: boolean }): Promise<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string | null; total?: number; pricing?: Record<string, unknown> }> {
+    const result = await httpsCallable<typeof input, { duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds?: number; closedAt?: string | null; total?: number; pricing?: Record<string, unknown> }>(functions, 'finishFreeTimeRental')(input);
     return result.data;
 }
 

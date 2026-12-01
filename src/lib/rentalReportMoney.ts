@@ -43,6 +43,16 @@ export interface RentalPaymentMovement {
 export type RentalReceiptMethod = 'Efectivo' | 'QR' | 'Transferencia' | 'Sin especificar';
 export type ReceiptMethodTotals = Record<RentalReceiptMethod, number>;
 
+export interface RentalPaymentMethodSummary {
+  byMethod: ReceiptMethodTotals;
+  grossReceipts: number;
+  netReceipts: number;
+  refunds: number;
+  corrections: number;
+  hasLedger: boolean;
+  legacyUnspecified: boolean;
+}
+
 export function normalizeReceiptMethod(value?: string): RentalReceiptMethod {
   const method = String(value || '').trim().toLocaleLowerCase();
   if (method === 'efectivo' || method === 'cash') return 'Efectivo';
@@ -57,6 +67,69 @@ const emptyReceiptMethodTotals = (): ReceiptMethodTotals => ({
   Transferencia: 0,
   'Sin especificar': 0,
 });
+
+/** Summarize actual movements by payment channel without trusting stale rental projections. */
+export function summarizeRentalPaymentMethods(
+  rows: RentalMoneyRow[],
+  movements: RentalPaymentMovement[],
+): RentalPaymentMethodSummary {
+  const byMethod = emptyReceiptMethodTotals();
+  const groupIds = new Set(rows.map(row => String(row.reservationCode || row.id || '')));
+  const groupMovements = movements.filter(movement => groupIds.has(String(movement.reservationCode || '')));
+  const receiptMethods = new Map<string, RentalReceiptMethod>();
+  let grossReceipts = 0;
+  let refunds = 0;
+  let corrections = 0;
+
+  for (const movement of groupMovements) {
+    if (movement.type === 'receipt' && (movement.id || movement.movementId)) {
+      receiptMethods.set(String(movement.id || movement.movementId), normalizeReceiptMethod(movement.method));
+    }
+  }
+
+  for (const movement of groupMovements) {
+    const amount = Math.max(0, Number(movement.amount) || 0);
+    const method = normalizeReceiptMethod(movement.method);
+    if (movement.type === 'receipt') {
+      byMethod[method] += amount;
+      grossReceipts += amount;
+    } else if (movement.type === 'refund') {
+      const refundMethod = (movement.referenceMovementId && receiptMethods.get(movement.referenceMovementId)) || method;
+      byMethod[refundMethod] -= amount;
+      refunds += amount;
+    } else if (movement.type === 'correction') {
+      corrections += amount;
+    }
+  }
+
+  (Object.keys(byMethod) as RentalReceiptMethod[]).forEach(method => {
+    byMethod[method] = Math.max(0, Math.round(byMethod[method] * 100) / 100);
+  });
+
+  const hasLedger = groupMovements.length > 0;
+  // Legacy paid projections have no auditable channel. Keep them visible as
+  // unspecified rather than inventing cash/QR/transfer from the old field.
+  const legacyUnspecified = !hasLedger && rows.some(row => row.paymentStatus === 'paid' || Number(row.amountPaid) > 0);
+  if (legacyUnspecified) {
+    const legacyAmount = rows.reduce((sum, row) => sum + Math.max(0, Number(row.amountPaid) || Number(row.total) || 0), 0);
+    byMethod['Sin especificar'] = legacyAmount;
+    grossReceipts = legacyAmount;
+  }
+
+  const netReceipts = (Object.values(byMethod) as number[]).reduce((sum, amount) => sum + amount, 0);
+  return { byMethod, grossReceipts, netReceipts, refunds, corrections, hasLedger, legacyUnspecified };
+}
+
+export function formatElapsedHms(milliseconds?: number | null): string {
+  if (milliseconds === null || milliseconds === undefined) return 'No disponible';
+  const value = Number(milliseconds);
+  if (!Number.isFinite(value) || value < 0) return 'No disponible';
+  const totalSeconds = Math.floor(value / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
 
 /** Sum receipts by their verified method and real payment date without counting a legacy projection twice. */
 export function summarizeRentalReceiptsByMethod(

@@ -149,7 +149,7 @@ try {
 
   const finishKey = `ft_${unique()}`;
   await adminDb.doc('inventory/ft-basic-bike').update({ price1Hour: 45, pricePerHour: 45, pricePerDay: 95 });
-  const finished = await call<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds: number; pricing: Record<string, unknown> }>('finishFreeTimeRental', {
+  const finished = await call<{ duplicate: boolean; elapsedMilliseconds: number; elapsedSeconds: number; closedAt: string; total: number; pricing: Record<string, unknown> }>('finishFreeTimeRental', {
     sessionId: started.sessionId, idempotencyKey: finishKey, damaged: false,
   });
   assert.equal(finished.duplicate, false);
@@ -163,6 +163,9 @@ try {
   assert.equal(quote.hourlyRateSnapshot, 35);
   assert.deepEqual(quote.tariffSnapshot, firstRecord.freeTimePricing.tariffSnapshot);
   assert.equal(quote.elapsedMilliseconds, finished.elapsedMilliseconds);
+  assert.equal(finished.closedAt, closedDoc.get('returnedAt'), 'The UI receives the server-authorized return time.' );
+  assert.equal(finished.elapsedSeconds, closedDoc.get('freeTimeElapsedSeconds'));
+  assert.equal(finished.total, closedDoc.get('total'));
   assert.equal(quote.unroundedAmount, 35 * finished.elapsedMilliseconds / 3_600_000);
   assert.equal(closedDoc.get('freeTimePayment.status'), 'unpaid');
   assert.equal(closedDoc.get('freeTimePayment.confirmedAmount'), 0);
@@ -177,6 +180,11 @@ try {
   assert.equal((await adminDb.doc('inventory/ft-basic-bike').get()).get('stock'), 3);
   const repeatedFinish = await call<typeof finished>('finishFreeTimeRental', { sessionId: started.sessionId, idempotencyKey: finishKey, damaged: false });
   assert.equal(repeatedFinish.duplicate, true);
+  assert.equal(repeatedFinish.elapsedMilliseconds, finished.elapsedMilliseconds);
+  assert.equal(repeatedFinish.elapsedSeconds, finished.elapsedSeconds);
+  assert.equal(repeatedFinish.closedAt, finished.closedAt);
+  assert.equal(repeatedFinish.total, finished.total);
+  assert.deepEqual(repeatedFinish.pricing, finished.pricing);
   await assert.rejects(() => call('finishFreeTimeRental', { sessionId: started.sessionId, idempotencyKey: `ft_${unique()}`, damaged: false }), /ya fue finalizada/i);
   assert.equal((await adminDb.doc('inventory/ft-basic-bike').get()).get('stock'), 3);
   assert.equal((await adminDb.collection('freeTimeEvents').where('sessionId', '==', started.sessionId).get()).size, 2);
@@ -406,7 +414,7 @@ try {
     await page.getByLabel('Teléfono del cliente para entrega inmediata').fill('+59170000010');
     await page.screenshot({ path: join(tmpdir(), 'briz-free-time-1280x900.png'), fullPage: true });
     await page.getByRole('button', { name: 'Registrar y entregar' }).click();
-    const linkedCode = page.getByRole('dialog').getByRole('heading', { name: /Alquiler creado · TL-/ });
+    const linkedCode = page.getByRole('dialog').getByRole('heading', { name: /Completar cliente · TL-/ });
     await linkedCode.waitFor({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Registrar después' }).click();
     const uiRental = (await adminDb.collection('rentals').where('productId', '==', 'ft-ui-bike').get()).docs[0];
@@ -418,13 +426,15 @@ try {
     const uiSession = page.getByRole('button', { name: `Ver detalles de ${uiCode}` }).locator('xpath=..').locator('xpath=..');
     await uiSession.getByRole('button', { name: 'Devolver' }).waitFor({ timeout: 20_000 });
     await uiSession.getByRole('button', { name: 'Devolver' }).click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, 'The return dialog fits a 320px Android viewport without horizontal overflow.');
+    await page.screenshot({ path: join(tmpdir(), 'briz-free-time-return-320x700.png'), fullPage: true });
     await page.getByRole('checkbox', { name: 'Confirmo devolución del documento físico al cliente' }).check();
     await page.getByRole('button', { name: 'Confirmar Devolución y Cerrar' }).click();
     await page.getByRole('dialog').filter({ hasText: /Movimiento de caja · TL-/ }).getByLabel('Importe (Bs.)').waitFor();
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-    assert.equal(desktopOverflow, false, 'The 1280px integrated rental flow has no horizontal overflow.');
-    await page.screenshot({ path: join(tmpdir(), 'briz-free-time-return-1280x900.png'), fullPage: true });
+    const compactReturnOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert.equal(compactReturnOverflow, false, 'The 320px integrated return flow has no horizontal overflow.');
+    await page.screenshot({ path: join(tmpdir(), 'briz-free-time-return-320x700.png'), fullPage: true });
     const returnPayment = page.getByRole('dialog').filter({ hasText: /Movimiento de caja · TL-/ });
     await returnPayment.getByLabel('Importe (Bs.)').fill('10');
     await returnPayment.getByLabel('Método').selectOption('QR');
@@ -432,10 +442,23 @@ try {
     await returnPayment.getByRole('button', { name: 'Guardar movimiento' }).click();
     const receipt = page.getByRole('dialog').filter({ hasText: 'Comprobante · Tiempo Libre' });
     await receipt.getByRole('heading', { name: 'Comprobante · Tiempo Libre' }).waitFor({ timeout: 20_000 });
-    await receipt.getByText(/Bs\. 10\.00/).waitFor();
+    await receipt.getByText('Bs. 10.00', { exact: true }).waitFor();
+    await receipt.getByText(/^Duración exacta: \d{2,}:\d{2}:\d{2}$/).waitFor();
+    await receipt.getByText(/Métodos: QR Bs\. 10\.00/).waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Cerrar comprobante' }).click();
     assert.equal((await adminDb.doc('inventory/ft-ui-bike').get()).get('stock'), 1);
     assert.equal((await adminDb.doc(uiRental.ref.path).get()).get('paymentStatus'), 'unpaid', 'Partial payment leaves the balance pending.');
+    await page.getByRole('button', { name: `Ver detalles de ${uiCode}` }).click();
+    const rentalDetail = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Detalle de Reserva' }) });
+    await rentalDetail.locator('[aria-label="Cronología y auditoría"]').waitFor();
+    await rentalDetail.getByText(/Tiempo Libre iniciado:/).waitFor();
+    await rentalDetail.getByText(/Tiempo Libre finalizado:/).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, 'The reservation detail and chronology fit 320px.');
+    await rentalDetail.locator('[aria-label="Cronología y auditoría"]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(tmpdir(), 'briz-free-time-detail-audit-320x700.png'), fullPage: false });
+    await rentalDetail.getByRole('button', { name: 'Cerrar Detalle' }).click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, 'The 1280px integrated rental flow has no horizontal overflow.');
     await page.goto(`${baseUrl}/admin/reports`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.getByRole('heading', { name: 'Cobros por método' }).waitFor({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Todo el historial' }).click();
@@ -480,8 +503,8 @@ try {
     await page.getByLabel('Nombre completo del cliente').fill('Walk-in Emulator');
     await page.getByLabel('Teléfono del cliente').fill('+59170000011');
     await page.getByLabel('CI del cliente').fill('EMU-FT-11');
-    await page.getByRole('button', { name: 'Registrar ahora' }).click();
-    const customerLinkDialog = page.getByRole('dialog').filter({ hasText: `Alquiler creado · ${integratedRental.get('reservationCode')}` });
+    await page.getByRole('button', { name: 'Registrar ficha' }).click();
+    const customerLinkDialog = page.getByRole('dialog').filter({ hasText: `Completar cliente · ${integratedRental.get('reservationCode')}` });
     await customerLinkDialog.waitFor({ state: 'hidden', timeout: 30_000 });
     const linkedFirestoreDoc = await adminDb.doc(`rentals/${integratedRental.id}`).get();
     assert.equal(linkedFirestoreDoc.get('status'), 'delivered');

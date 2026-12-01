@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { filterRentalMoneyByStore, summarizeRentalMoney, summarizeRentalReceiptsByMethod, summarizeSalesByMethod } from '../src/lib/rentalReportMoney';
+import { filterRentalMoneyByStore, formatElapsedHms, summarizeRentalMoney, summarizeRentalPaymentMethods, summarizeRentalReceiptsByMethod, summarizeSalesByMethod } from '../src/lib/rentalReportMoney';
 
 const rows = [
   { id: 'future-paid', reservationCode: 'future', date: '2026-10-22', createdAt: '2026-10-21T10:00:00.000Z', paidAt: '2026-10-21T14:00:00.000Z', total: 120, amountPaid: 120, paymentStatus: 'paid', status: 'confirmed' },
@@ -76,6 +76,21 @@ const unverifiedLegacyProjection = summarizeRentalReceiptsByMethod(
 );
 assert.equal(unverifiedLegacyProjection.byMethod['Sin especificar'], 25);
 assert.equal(unverifiedLegacyProjection.total, 25, 'The historical row is not counted in addition to its ledger projection.');
+const methodSummary = summarizeRentalPaymentMethods(ledgerRows.slice(0, 1), [
+  { id: 'cash-receipt', reservationCode: 'ledger-cbba', type: 'receipt', amount: 40, method: 'Efectivo' },
+  { id: 'qr-receipt', reservationCode: 'ledger-cbba', type: 'receipt', amount: 60, method: 'QR' },
+  { id: 'cash-refund', reservationCode: 'ledger-cbba', type: 'refund', amount: 25, referenceMovementId: 'cash-receipt' },
+  { id: 'accounting-correction', reservationCode: 'ledger-cbba', type: 'correction', amount: 5, referenceMovementId: 'qr-receipt' },
+]);
+assert.deepEqual(methodSummary.byMethod, { Efectivo: 15, QR: 60, Transferencia: 0, 'Sin especificar': 0 });
+assert.equal(methodSummary.netReceipts, 75, 'Refunds reduce the method they reference while corrections remain accounting-only.');
+assert.equal(methodSummary.corrections, 5);
+assert.equal(summarizeRentalPaymentMethods([{ id: 'old', reservationCode: 'old', total: 20, paymentStatus: 'paid' }], []).byMethod['Sin especificar'], 20);
+assert.equal(summarizeRentalPaymentMethods([{ id: 'open', reservationCode: 'open', total: 20, paymentStatus: 'unpaid' }], []).netReceipts, 0);
+assert.equal(formatElapsedHms(0), '00:00:00');
+assert.equal(formatElapsedHms(3_723_999), '01:02:03');
+assert.equal(formatElapsedHms(90_061_000), '25:01:01');
+assert.equal(formatElapsedHms(null), 'No disponible');
 assert.deepEqual(summarizeSalesByMethod([
   { status: 'Completado', total: 30, paymentMethod: 'efectivo' },
   { status: 'Completado', total: 20, paymentMethod: 'QR' },
