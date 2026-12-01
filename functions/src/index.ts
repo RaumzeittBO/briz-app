@@ -2063,10 +2063,16 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
         if (role?.role === 'manager' && role.store !== 'all' && rental.store !== role.store) throw new HttpsError('permission-denied', 'La sesión pertenece a otra sucursal.');
         if (requestSnap.exists) {
             if (requestSnap.get('requestFingerprint') !== requestFingerprint) throw new HttpsError('already-exists', 'La clave de devolución ya se usó con otra operación.');
+            // Return the original durable settlement. The rental document is the
+            // source of truth so a retry after a lost response cannot show a
+            // rounded or reconstructed duration/amount.
             return {
                 duplicate: true,
-                elapsedMilliseconds: Number(requestSnap.get('elapsedMilliseconds')) || 0,
-                pricing: requestSnap.get('pricing') || null,
+                elapsedMilliseconds: Number(rental.freeTimeElapsedMilliseconds) || Number(requestSnap.get('elapsedMilliseconds')) || 0,
+                elapsedSeconds: Number(rental.freeTimeElapsedSeconds) || Math.floor((Number(requestSnap.get('elapsedMilliseconds')) || 0) / 1000),
+                closedAt: rental.freeTimeClosedAt || rental.returnedAt || null,
+                total: Number(rental.total) || 0,
+                pricing: rental.freeTimePricing || requestSnap.get('pricing') || null,
             };
         }
         if (rental.freeTimeState !== 'active' || !['delivered', 'Entregado'].includes(String(rental.status))) {
@@ -2158,7 +2164,7 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
         if (slotSnap.exists) tx.update(slotRef, { endMs: closedAt.toMillis(), openEnded: false, status: 'returned', updatedAt: closedAt });
         tx.set(lockRef, { revision: (Number(lockSnap.data()?.revision) || 0) + 1, updatedAt: closedAt });
         tx.create(eventRef, { sessionId, action: 'finish', actorUid: uid, store: rental.store, at: closedAt, itemId, wheelSize: wheelSize || null, damaged, elapsedMilliseconds, elapsedSeconds, conditionNotes, pricing: finalPricing });
-        tx.create(requestRef, { sessionId, requestFingerprint, actorUid: uid, createdAt: closedAt, elapsedMilliseconds, pricing: finalPricing });
+        tx.create(requestRef, { sessionId, requestFingerprint, actorUid: uid, createdAt: closedAt, elapsedMilliseconds, elapsedSeconds, closedAt: closedAtIso, total: settledTotal ?? 0, pricing: finalPricing });
         return { duplicate: false, elapsedMilliseconds, elapsedSeconds, closedAt: closedAtIso, total: settledTotal ?? 0, pricing: finalPricing };
     });
 });

@@ -42,6 +42,7 @@ import { associateManualRentalCustomer, finishFreeTimeRental, recordRentalPaymen
 import { isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { getAccessoryAddonUnitPrice } from '@/lib/rentalPricing';
 import { getAvailableStockForInterval, getComboAvailabilityDiagnostics, type ComboAvailabilityReport } from '@/lib/rentalAvailability';
+import { formatElapsedHms, summarizeRentalPaymentMethods, type RentalPaymentMovement } from '@/lib/rentalReportMoney';
 
 // Mappers for Spanish Translation
 const statusLabels: Record<string, string> = {
@@ -302,7 +303,9 @@ function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, []);
-  const seconds = Math.max(0, Math.floor((now - (Number(startedAtMs) || now)) / 1000));
+  const startedAt = Number(startedAtMs);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return <span className="font-mono tabular-nums">--:--:--</span>;
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
@@ -323,6 +326,22 @@ export default function AdminRentalsPage() {
     bikeCategories,
     publicBusinessConfig
   } = useStore();
+
+  const paymentMethodsFor = (group: Pick<GroupedRental, 'items' | 'reservationCode' | 'id'>) => {
+    const code = group.reservationCode || group.id;
+    const persisted = rentalPaymentMovements.filter(movement => movement.reservationCode === code);
+    const persistedIds = new Set(persisted.map(movement => String(movement.movementId || movement.id || '')));
+    const summary = summarizeRentalPaymentMethods(
+      group.items,
+      [...persisted, ...optimisticPaymentMovements.filter(movement => movement.reservationCode === code && !persistedIds.has(String(movement.movementId || movement.id || '')))],
+    );
+    const entries = (Object.entries(summary.byMethod) as Array<[string, number]>)
+      .filter(([, amount]) => amount > 0.001)
+      .map(([method, amount]) => `${method} Bs. ${amount.toFixed(2)}`);
+    if (summary.refunds > 0) entries.push(`Reembolsos Bs. ${summary.refunds.toFixed(2)}`);
+    if (summary.corrections > 0) entries.push(`Ajustes Bs. ${summary.corrections.toFixed(2)}`);
+    return { summary, label: entries.length ? entries.join(' · ') : 'Pendiente de cobro' };
+  };
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<string>('all');
@@ -352,6 +371,7 @@ export default function AdminRentalsPage() {
   const [paymentReference, setPaymentReference] = useState('');
   const [paymentReason, setPaymentReason] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const [optimisticPaymentMovements, setOptimisticPaymentMovements] = useState<RentalPaymentMovement[]>([]);
   const paymentIdempotencyKeyRef = useRef('');
   const actionLockRef = useRef(new Set<string>());
   const [busyActionByGroup, setBusyActionByGroup] = useState<Record<string, string>>({});
@@ -631,11 +651,21 @@ export default function AdminRentalsPage() {
         const settledGroup: GroupedRental = {
           ...group,
           total: Number(result.total) || 0,
+          returnedAt: result.closedAt || undefined,
           status: 'returned',
-          items: group.items.map(item => ({ ...item, status: 'returned', total: Number(result.total) || 0, freeTimePricing: result.pricing })),
+          items: group.items.map(item => ({
+            ...item,
+            status: 'returned',
+            total: Number(result.total) || 0,
+            returnedAt: result.closedAt || undefined,
+            endTimestamp: result.closedAt ? new Date(result.closedAt).getTime() : undefined,
+            freeTimeElapsedMilliseconds: result.elapsedMilliseconds,
+            freeTimeElapsedSeconds: result.elapsedSeconds,
+            freeTimePricing: result.pricing,
+          })),
         };
         setReturnModalGroup(null);
-        alert(`Devolución registrada por el servidor. Tiempo real: ${Math.floor(result.elapsedMilliseconds / 60_000)} min. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
+        alert(`Devolución registrada por el servidor. Tiempo real: ${formatElapsedHms(result.elapsedMilliseconds)}. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
         if ((Number(result.total) || 0) > 0) {
           openPaymentDialog(settledGroup);
           setPaymentAmount(String(Number(result.total).toFixed(2)));
@@ -710,6 +740,7 @@ export default function AdminRentalsPage() {
     if (!paymentModalGroup) return;
     const group = paymentModalGroup;
     try {
+      let movementRecorded: { movementId: string } | null = null;
       const completed = await runExclusiveAction(group.id, 'payment', async () => {
         const paymentInput = {
           rentalIds: group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
@@ -718,10 +749,22 @@ export default function AdminRentalsPage() {
           ...(paymentType === 'receipt' && paymentMethod !== 'Efectivo' ? { confirmedReceived: paymentConfirmed } : {}),
           ...(paymentType !== 'receipt' ? { confirmed: paymentConfirmed } : {}),
         };
-        if (group.freeTimeMode) await recordFreeTimePayment(paymentInput);
-        else await recordRentalPaymentMovement(paymentInput);
+        movementRecorded = group.freeTimeMode
+          ? await recordFreeTimePayment(paymentInput)
+          : await recordRentalPaymentMovement(paymentInput);
       });
       if (!completed) return;
+      if (movementRecorded) setOptimisticPaymentMovements(current => [...current, {
+        id: movementRecorded!.movementId,
+        movementId: movementRecorded!.movementId,
+        reservationCode: group.reservationCode || group.id,
+        rentalIds: group.items.map(item => item.id),
+        type: paymentType,
+        amount: Number(paymentAmount),
+        method: paymentMethod,
+        actualAt: new Date().toISOString(),
+        ...(paymentReference ? { referenceMovementId: paymentReference } : {}),
+      }]);
       setPaymentModalGroup(null);
       if (group.freeTimeMode && paymentType === 'receipt') {
         const paidAfter = Math.round(((Number(group.items[0]?.amountPaid) || 0) + Number(paymentAmount)) * 100) / 100;
@@ -819,7 +862,8 @@ export default function AdminRentalsPage() {
     try {
       const d = new Date(isoString);
       if (isNaN(d.getTime())) return isoString;
-      return d.toLocaleString('es-ES', { 
+      return d.toLocaleString('es-BO', {
+        timeZone: 'America/La_Paz',
         day: '2-digit', 
         month: '2-digit', 
         year: 'numeric',
@@ -2470,7 +2514,7 @@ export default function AdminRentalsPage() {
                         <p>📅 {g.items[0]?.date}</p>
                         <p>🕒 {g.items[0]?.pickupTime}</p>
                         <p>⏳ {g.items[0]?.duration}</p>
-                        <p className="uppercase">💳 {g.paymentMethod}</p>
+                        <p className="col-span-2 uppercase">💳 {paymentMethodsFor(g).label}</p>
                       </div>
                     </div>
 
@@ -2623,7 +2667,7 @@ export default function AdminRentalsPage() {
                     ))}
                   </div>
                   <p className="text-white/50 text-[10px] font-bold mt-1.5 uppercase">
-                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · <FreeTimeClock startedAtMs={g.items[0]?.startTimestamp} /> · teléfono {g.customerPhone || 'pendiente'}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Pago: {g.paymentMethod}</>}
+                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · <FreeTimeClock startedAtMs={g.items[0]?.startTimestamp} /> · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
                   </p>
                 </div>
 
@@ -2890,6 +2934,7 @@ export default function AdminRentalsPage() {
             const grossReceipts = receipts.reduce((sum, m) => sum + (Number(m.amount) || 0), 0) + legacyRows.reduce((sum, item) => sum + (Number(item.amountPaid) || Number(item.total) || 0), 0);
             const refundedTotal = refunds.reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
             const correctedTotal = corrections.reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
+            const methodSummary = paymentMethodsFor(group).summary;
             const references = [
               ...receipts.map(m => ({ id: String(m.movementId || m.id), label: `Cobro ${String(m.movementId || m.id).slice(-8)} · Bs. ${m.amount}` })),
               ...legacyRows.map(item => ({ id: `legacy_${item.id.replace(/[^A-Za-z0-9_-]/g, '_')}`, label: `Registro histórico · Bs. ${Number(item.amountPaid) || Number(item.total) || 0}` })),
@@ -2902,6 +2947,8 @@ export default function AdminRentalsPage() {
                 <p>Efectivo neto <strong>Bs. {(grossReceipts - refundedTotal).toFixed(2)}</strong></p>
                 <p>Ingreso neto reconocido <strong>Bs. {(grossReceipts - refundedTotal - correctedTotal).toFixed(2)}</strong></p>
                 <p>Pendiente <strong>Bs. {Math.max(0, group.total - grossReceipts).toFixed(2)}</strong></p>
+                <p className="col-span-2 break-words">Métodos de cobro: <strong>{paymentMethodsFor(group).label}</strong></p>
+                {methodSummary.legacyUnspecified && <p className="col-span-2 text-amber-200">El registro histórico no identifica el método de pago.</p>}
               </div>
               <label className="block text-xs font-bold">Tipo<select className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 p-2" value={paymentType} onChange={e => setPaymentType(e.target.value as typeof paymentType)}><option value="receipt">Registrar cobro</option><option value="refund">Registrar reembolso</option><option value="correction">Corregir cobro (sin salida de caja)</option></select></label>
               <label className="block text-xs font-bold">Importe (Bs.)<Input type="number" min="0.01" step="0.01" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} className="mt-1 bg-black/40" /></label>
@@ -2922,9 +2969,8 @@ export default function AdminRentalsPage() {
           {freeTimeReceiptGroup && (() => {
             const group = freeTimeReceiptGroup;
             const row = group.items[0];
-            const movements = rentalPaymentMovements.filter(movement => movement.reservationCode === group.reservationCode);
-            const receipts = movements.filter(movement => movement.type === 'receipt').reduce((sum, movement) => sum + Number(movement.amount || 0), 0);
-            const paid = Math.max(receipts, Number(row.amountPaid) || 0);
+            const methodSummary = paymentMethodsFor(group).summary;
+            const paid = methodSummary.hasLedger ? methodSummary.netReceipts : Number(row.amountPaid) || 0;
             const pricingStatus = String(row.freeTimePricing?.status || 'rate_unavailable');
             return <div className="space-y-4">
               <DialogHeader><DialogTitle className="font-black text-white">Comprobante · Tiempo Libre</DialogTitle></DialogHeader>
@@ -2933,12 +2979,14 @@ export default function AdminRentalsPage() {
                 <p className="mt-2">{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ` · Aro ${row.selectedWheelSize}` : ''}</p>
                 <p className="text-white/60">Cliente: {group.customerName}{group.customerPhone ? ` · ${group.customerPhone}` : ''}</p>
                 <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
-                <p className="text-white/60">Duración: {Math.floor((Number(row.freeTimeElapsedMilliseconds) || 0) / 60_000)} min</p>
+                <p className="text-white/60">Devolución: {row.returnedAt ? formatDateTime(row.returnedAt) : 'Hora autorizada por el servidor'}</p>
+                <p className="text-white/60">Duración exacta: <span className="font-mono tabular-nums text-white">{formatElapsedHms(row.freeTimeElapsedMilliseconds)}</span></p>
               </div>
               <div className="space-y-1 rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="flex justify-between"><span>Total liquidado</span><strong>Bs. {group.total.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Pagos registrados</span><strong>Bs. {paid.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {Math.max(0, group.total - paid).toFixed(2)}</strong></p>
+                <p className="break-words text-xs text-white/65">Métodos: {paymentMethodsFor(group).label}</p>
                 {pricingStatus === 'excess_review' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
                 {pricingStatus === 'rate_unavailable' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
               </div>
@@ -2984,7 +3032,8 @@ export default function AdminRentalsPage() {
                 </div>
               </DialogHeader>
 
-              <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+              <div className="p-3 space-y-4 sm:p-6">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 items-start">
                 {/* COLUMNA IZQUIERDA: Detalles del Alquiler */}
                 <div className="md:col-span-7 space-y-4">
                   {/* Customer Information Card */}
@@ -3197,11 +3246,11 @@ export default function AdminRentalsPage() {
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">⌛ Duración</span>
-                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.items[0]?.duration}</p>
+                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.freeTimeMode ? (selected.items[0]?.freeTimeState === 'active' ? <>En curso · <FreeTimeClock startedAtMs={selected.items[0]?.startTimestamp} /></> : formatElapsedHms(selected.items[0]?.freeTimeElapsedMilliseconds)) : selected.items[0]?.duration}</p>
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">💳 Método Pago</span>
-                      <p className="text-white font-extrabold text-sm mt-1.5 uppercase">{selected.paymentMethod}</p>
+                      <p className="text-white font-extrabold text-sm mt-1.5">{paymentMethodsFor(selected).label}</p>
                     </div>
                   </div>
 
@@ -3282,16 +3331,6 @@ export default function AdminRentalsPage() {
                     </div>
                   )}
 
-                  {/* Timestamps & Audit logs */}
-                  <div className="bg-black/20 p-3 rounded-xl border border-white/5 text-[9px] text-white/30 space-y-1 font-mono">
-                    <p>Creado: {formatDateTime(selected.createdAt)}</p>
-                    <p>Actualizado: {formatDateTime(selected.updatedAt)}</p>
-                    {selected.deliveredAt && <p className="text-emerald-400/70">Entregado: {formatDateTime(selected.deliveredAt)}</p>}
-                    {selected.returnedAt && <p className="text-blue-400/70">Devuelto: {formatDateTime(selected.returnedAt)}</p>}
-                    {selected.lastUpdatedBy && (
-                      <p className="text-brand-yellow/60">Modificado por última vez por: {selected.lastUpdatedBy}</p>
-                    )}
-                  </div>
                 </div>
 
                 {/* COLUMNA DERECHA: Edición y Acciones */}
@@ -3667,6 +3706,19 @@ export default function AdminRentalsPage() {
                     </Button>
                   </div>
                 </div>
+              </div>
+              <section aria-label="Cronología y auditoría" className="rounded-2xl border border-white/10 bg-black/25 p-3 text-xs text-white/75 sm:p-4">
+                <h3 className="mb-2 text-[10px] font-black uppercase tracking-wider text-brand-yellow">Cronología y auditoría · hora de Bolivia</h3>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <p>Creado: {formatDateTime(selected.createdAt)}</p>
+                  <p>Actualizado: {formatDateTime(selected.updatedAt)}</p>
+                  {selected.deliveredAt && <p className="text-emerald-300">Entregado: {formatDateTime(selected.deliveredAt)}</p>}
+                  {selected.returnedAt && <p className="text-blue-300">Devuelto: {formatDateTime(selected.returnedAt)}</p>}
+                  {selected.freeTimeMode && selected.items[0]?.freeTimeStartedAt && <p>Tiempo Libre iniciado: {formatDateTime(selected.items[0].freeTimeStartedAt)}</p>}
+                  {selected.freeTimeMode && selected.items[0]?.returnedAt && <p>Tiempo Libre finalizado: {formatDateTime(selected.items[0].returnedAt)} · {formatElapsedHms(selected.items[0].freeTimeElapsedMilliseconds)}</p>}
+                  {selected.lastUpdatedBy && <p className="text-brand-yellow/80">Modificado por última vez por: {selected.lastUpdatedBy}</p>}
+                </div>
+              </section>
               </div>
             </>
           )}
