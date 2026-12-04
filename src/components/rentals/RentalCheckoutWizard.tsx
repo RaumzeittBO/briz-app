@@ -120,7 +120,7 @@ export default function RentalCheckoutWizard({
     const [deliveryChecked, setDeliveryChecked] = useState(false);
     const [pickupChecked, setPickupChecked] = useState(false);
     const [deliveryLatLng, setDeliveryLatLng] = useState<{ lat: number; lng: number } | null>(null);
-    const [isAddressInZone, setIsAddressInZone] = useState(true);
+    const [isAddressInZone, setIsAddressInZone] = useState(false);
     const [formattedAddress, setFormattedAddress] = useState('');
 
     // Real-time interval availability for the currently selected product in Step 1
@@ -342,6 +342,7 @@ export default function RentalCheckoutWizard({
         return selectedAccessoryEntries.reduce((sum, entry) => sum + entry.lineTotal, 0);
     }, [selectedAccessoryEntries]);
 
+    const transportHasPrice = Boolean(deliveryLatLng && isAddressInZone && calculateShippingFee(totalBikes) > 0);
     const transportSubtotal = useMemo(() => {
         if ((deliveryChecked || pickupChecked) && !isAddressInZone) {
             return 0;
@@ -1315,7 +1316,7 @@ export default function RentalCheckoutWizard({
                                         className="border-brand-charcoal/20 data-[state=checked]:bg-brand-yellow data-[state=checked]:border-brand-yellow data-[state=checked]:text-brand-black"
                                     />
                                     <Label htmlFor="delivery" className="text-xs text-brand-charcoal/80 font-bold cursor-pointer font-sans leading-none">
-                                        🚚 {language === 'es' ? 'Servicio de entrega' : 'Delivery service'} ({isAddressInZone ? `+${calculateShippingFee(totalBikes)}` : '+0'} Bs)
+                                        🚚 {language === 'es' ? 'Servicio de entrega' : 'Delivery service'} ({transportHasPrice ? `+${calculateShippingFee(totalBikes)} Bs` : (language === 'es' ? 'cotización pendiente' : 'quote pending')})
                                     </Label>
                                 </div>
 
@@ -1327,7 +1328,7 @@ export default function RentalCheckoutWizard({
                                         className="border-brand-charcoal/20 data-[state=checked]:bg-brand-yellow data-[state=checked]:border-brand-yellow data-[state=checked]:text-brand-black"
                                     />
                                     <Label htmlFor="pickup" className="text-xs text-brand-charcoal/80 font-bold cursor-pointer font-sans leading-none">
-                                        🔄 {language === 'es' ? 'Servicio de recojo' : 'Pickup service'} ({isAddressInZone ? `+${calculateShippingFee(totalBikes)}` : '+0'} Bs)
+                                        🔄 {language === 'es' ? 'Servicio de recojo' : 'Pickup service'} ({transportHasPrice ? `+${calculateShippingFee(totalBikes)} Bs` : (language === 'es' ? 'cotización pendiente' : 'quote pending')})
                                     </Label>
                                 </div>
                             </div>
@@ -1342,6 +1343,7 @@ export default function RentalCheckoutWizard({
                                         Ingresa tu dirección y marca tu ubicación exacta en el mapa:
                                     </Label>
                                     <DeliveryMapPicker
+                                        onLocationInvalidated={() => { setFormattedAddress(''); setDeliveryLatLng(null); setIsAddressInZone(false); }}
                                         onLocationSelected={(addr, latLng, inZone) => {
                                             setFormattedAddress(addr);
                                             setDeliveryLatLng(latLng);
@@ -1356,7 +1358,7 @@ export default function RentalCheckoutWizard({
                                             <p className="flex justify-between border-b border-gray-100/50 py-1">
                                                 <span>• Servicio de Entrega:</span>
                                                 <span className="font-extrabold text-brand-black">
-                                                    {isAddressInZone ? `Bs. ${calculateShippingFee(totalBikes)}` : 'A convenir (Bs. 0)'}
+                                                    {transportHasPrice ? `Bs. ${calculateShippingFee(totalBikes)}` : (language === 'es' ? 'Transporte pendiente de cotización' : 'Transport quote pending')}
                                                 </span>
                                             </p>
                                         )}
@@ -1364,7 +1366,7 @@ export default function RentalCheckoutWizard({
                                             <p className="flex justify-between py-1">
                                                 <span>• Servicio de Recojo:</span>
                                                 <span className="font-extrabold text-brand-black">
-                                                    {isAddressInZone ? `Bs. ${calculateShippingFee(totalBikes)}` : 'A convenir (Bs. 0)'}
+                                                    {transportHasPrice ? `Bs. ${calculateShippingFee(totalBikes)}` : (language === 'es' ? 'Transporte pendiente de cotización' : 'Transport quote pending')}
                                                 </span>
                                             </p>
                                         )}
@@ -1434,9 +1436,9 @@ export default function RentalCheckoutWizard({
                                     <div className="flex justify-between text-brand-charcoal/60">
                                         <span>🚚 Servicio de entrega</span>
                                         <span>
-                                            {isAddressInZone
+                                            {transportHasPrice
                                                 ? `Bs. ${calculateShippingFee(totalBikes).toFixed(2)}`
-                                                : 'A convenir (Bs. 0.00)'}
+                                                : (language === 'es' ? 'Transporte pendiente de cotización' : 'Transport quote pending')}
                                         </span>
                                     </div>
                                 )}
@@ -1444,9 +1446,9 @@ export default function RentalCheckoutWizard({
                                     <div className="flex justify-between text-brand-charcoal/60">
                                         <span>🔄 Servicio de recojo</span>
                                         <span>
-                                            {isAddressInZone
+                                            {transportHasPrice
                                                 ? `Bs. ${calculateShippingFee(totalBikes).toFixed(2)}`
-                                                : 'A convenir (Bs. 0.00)'}
+                                                : (language === 'es' ? 'Transporte pendiente de cotización' : 'Transport quote pending')}
                                         </span>
                                     </div>
                                 )}
@@ -1515,6 +1517,9 @@ export default function RentalCheckoutWizard({
                                             />
                                             <p className="text-[9px] text-brand-black/40 text-center uppercase font-maiandra leading-relaxed">
                                                 *El total a transferir es Bs. {finalTotal.toFixed(2)}.*
+                                                {(deliveryChecked || pickupChecked) && !transportHasPrice && (
+                                                    <span className="block">El importe no incluye el transporte pendiente de cotización.</span>
+                                                )}
                                             </p>
                                         </motion.div>
                                     )}
