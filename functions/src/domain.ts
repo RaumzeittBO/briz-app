@@ -1,3 +1,4 @@
+import { exactAddonDurationRate, exactIndividualRate, usesIndividualDurationRates, type IndividualRentalRates } from './accessoryRentalRates';
 export interface CatalogItem {
     id: string;
     itemType?: 'bike' | 'accessory';
@@ -27,8 +28,9 @@ export interface CatalogItem {
     price1Week?: number;
     price1Month?: number;
     addonFlatPrice?: number;
+    individualRentalRates?: IndividualRentalRates;
     individualRentalPrice?: number;
-    addonPricingMode?: 'flat' | 'hourly';
+    addonPricingMode?: 'flat' | 'hourly' | 'duration';
     category?: string;
     store?: string;
 }
@@ -168,6 +170,11 @@ export function calculateIndividualAccessoryPrice(item: CatalogItem, duration: s
     if (!isAccessoryDurationAllowedForIndividual(duration)) {
         throw new Error('El alquiler individual de accesorios no admite modalidad semanal ni mensual (máximo 24 horas).');
     }
+    if (usesIndividualDurationRates(item)) {
+        const configuredRate = exactIndividualRate(item, parseDurationHours(duration));
+        if (configuredRate === null) throw new Error('Tarifa individual pendiente de configurar para esta duración.');
+        return configuredRate * quantity;
+    }
     const rate = typeof item.individualRentalPrice === 'number' && item.individualRentalPrice > 0
         ? item.individualRentalPrice
         : DEFAULT_INDIVIDUAL_ACCESSORY_PRICE;
@@ -195,7 +202,15 @@ export function accessoryUnitPrice(item: CatalogItem, duration: string, context?
         return hourlyRate * hours;
     }
 
+    if (item.addonPricingMode === 'duration') {
+        const rate = exactAddonDurationRate(item, parseDurationHours(duration));
+        if (rate === null) throw new Error('Tarifa de complemento pendiente de configurar.');
+        return rate;
+    }
     if (item.addonPricingMode === 'hourly') {
+        if (usesIndividualDurationRates(item) && !(typeof item.pricePerHour === 'number' && Number.isFinite(item.pricePerHour) && item.pricePerHour > 0)) {
+            throw new Error('Tarifa por hora del complemento pendiente de configurar.');
+        }
         const hours = parseDurationHours(duration);
         const hourlyRate = typeof item.pricePerHour === 'number' && item.pricePerHour > 0
             ? item.pricePerHour
@@ -204,6 +219,7 @@ export function accessoryUnitPrice(item: CatalogItem, duration: string, context?
     }
 
     if (typeof item.addonFlatPrice === 'number' && item.addonFlatPrice > 0) return item.addonFlatPrice;
+    if (usesIndividualDurationRates(item) && item.addonPricingMode === 'flat') throw new Error('Tarifa fija del complemento pendiente de configurar.');
 
     const hasExplicitTier = [item.price1Hour, item.price2Hours, item.price3Hours, item.price4Hours,
         item.price8Hours, item.price24Hours, item.price1Week, item.price1Month]

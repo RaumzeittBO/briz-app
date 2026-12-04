@@ -40,6 +40,7 @@ const toEditableNumber = (value: unknown) => value === '' || value === undefined
 const toStoredNumber = (value: unknown, fallback = 0) => value === '' || value === undefined || value === null ? fallback : Number(value);
 
 function PriceFields({ editItem, setEditItem }: any) {
+  const individualByDuration = editItem.id === 'acc_remolque_mascotas' || editItem.individualRentalRates !== undefined;
   const handlePriceChange = (key: string, rawValue: string) => {
     const value = rawValue === '' ? '' : Number(rawValue);
     const updates: any = { [key]: value };
@@ -82,7 +83,25 @@ function PriceFields({ editItem, setEditItem }: any) {
                     1 a 24 horas
                   </Badge>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox checked={individualByDuration} disabled={individualByDuration} onCheckedChange={enabled => {
+                    if (enabled) setEditItem({ ...editItem, individualRentalRates: {} });
+                  }} />
+                  Tarifas individuales por duración
+                </label>
+                {individualByDuration ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {[1, 2, 3, 4, 8, 24].map(hours => <label key={hours} className="text-xs text-white/70">
+                    {hours} h · Bs
+                    <Input type="number" min="0" step="0.01" placeholder="Pendiente de configurar"
+                      value={toEditableNumber(editItem.individualRentalRates?.[hours])}
+                      onChange={event => {
+                        const rates = { ...editItem.individualRentalRates };
+                        if (event.target.value === '') delete rates[hours];
+                        else rates[hours] = Number(event.target.value);
+                        setEditItem({ ...editItem, individualRentalRates: rates });
+                      }} />
+                  </label>)}
+                </div> : <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                   <div>
                     <Label className="text-[10px] text-white/60 font-bold uppercase">
                       Tarifa Plana (Bs.)
@@ -99,7 +118,7 @@ function PriceFields({ editItem, setEditItem }: any) {
                   <p className="text-[10px] text-white/50 leading-relaxed">
                     Mismo importe de 1 a 24 horas. El cliente no necesita agregar bicicleta. No permite alquiler semanal ni mensual.
                   </p>
-                </div>
+                </div>}
               </div>
 
               {/* Modalidad 2: Accesorio Complementario */}
@@ -126,7 +145,7 @@ function PriceFields({ editItem, setEditItem }: any) {
                         <input
                           type="radio"
                           name="addonPricingMode"
-                          checked={editItem.addonPricingMode !== 'hourly'}
+                          checked={editItem.addonPricingMode !== 'hourly' && editItem.addonPricingMode !== 'duration'}
                           onChange={() => setEditItem({ ...editItem, addonPricingMode: 'flat' })}
                           className="accent-brand-yellow"
                         />
@@ -142,10 +161,22 @@ function PriceFields({ editItem, setEditItem }: any) {
                         />
                         Tarifa por hora
                       </label>
+                      <label className="flex items-center gap-2 text-xs font-bold text-white/70">
+                        <input type="radio" name="addonPricingMode" checked={editItem.addonPricingMode === 'duration'}
+                          onChange={() => setEditItem({ ...editItem, addonPricingMode: 'duration' })} className="accent-brand-yellow" />
+                        Tarifa por duración
+                      </label>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {editItem.addonPricingMode === 'hourly' ? (
+                      {editItem.addonPricingMode === 'duration' ? fields.map(field => (
+                        <label key={field.k} className="text-xs text-white/70">
+                          {field.l} · Bs
+                          <Input type="number" min={0} step="0.01" placeholder="Pendiente de configurar"
+                            value={toEditableNumber(editItem[field.k])}
+                            onChange={event => handlePriceChange(field.k, event.target.value)} />
+                        </label>
+                      )) : editItem.addonPricingMode === 'hourly' ? (
                         <div>
                           <Label className="text-[10px] text-white/60 font-bold uppercase">
                             Suplemento por Hora (Bs./h)
@@ -233,6 +264,12 @@ function normalizeInventoryDraft(draft: any) {
   numericKeys.forEach(key => {
     if (key in normalized) normalized[key] = Math.max(0, toStoredNumber(normalized[key], 0));
   });
+  if (normalized.individualRentalRates) {
+    normalized.individualRentalRates = Object.fromEntries([1, 2, 3, 4, 8, 24].flatMap(hours => {
+      const value = Number(normalized.individualRentalRates[hours]);
+      return Number.isFinite(value) && value > 0 ? [[hours, value]] : [];
+    }));
+  }
   if (Array.isArray(normalized.wheelSizes)) {
     normalized.wheelSizes = normalized.wheelSizes.map((ws: WheelSizeEntry) => ({
       ...ws,
@@ -271,6 +308,7 @@ export default function InventoryPage() {
   const [releasingMaintenanceKey, setReleasingMaintenanceKey] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<{id:string; type:string; name:string} | null>(null);
   const [stockManagerCombo, setStockManagerCombo] = useState<ComboProduct | null>(null);
+  const [stockWindow, setStockWindow] = useState({ date: '', time: '10:00', duration: '1 hora' });
   const [stockDeltas, setStockDeltas] = useState<Record<string, string>>({});
   const [stockManagerError, setStockManagerError] = useState('');
   const [stockManagerNotice, setStockManagerNotice] = useState('');
@@ -1092,7 +1130,7 @@ export default function InventoryPage() {
                     {modal.type === 'accessory' && <>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <Checkbox checked={editItem.rentalCatalog !== false} onCheckedChange={v=>setEditItem({...editItem,rentalCatalog:Boolean(v)})} className="data-[state=checked]:bg-brand-yellow data-[state=checked]:border-brand-yellow"/>
-                        <span className="text-xs font-bold text-white/60">Pertenece al catálogo de alquiler</span>
+                        <span className="text-xs font-bold text-white/60">Habilitar como complemento</span>
                       </label>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <Checkbox checked={Boolean(editItem.excludeFromRentalAddons)} onCheckedChange={v=>setEditItem({...editItem,excludeFromRentalAddons:Boolean(v)})} className="data-[state=checked]:bg-red-500 data-[state=checked]:border-red-500"/>
@@ -1105,11 +1143,11 @@ export default function InventoryPage() {
                     </>}
                     <label className="flex items-center gap-2 cursor-pointer">
                       <Checkbox checked={Boolean(editItem.availableForRental)} onCheckedChange={v=>setEditItem({...editItem,availableForRental:Boolean(v)})} className="data-[state=checked]:bg-brand-yellow data-[state=checked]:border-brand-yellow"/>
-                    <span className="text-xs font-bold text-white/60">{modal.type === 'accessory' ? 'Alquilable individualmente (legacy)' : 'Disponible en catálogo de alquiler'}</span>
+                    <span className="text-xs font-bold text-white/60">{modal.type === 'accessory' ? 'Habilitar alquiler individual' : 'Disponible en catálogo de alquiler'}</span>
                     </label>
                   </div>
                   <p className="text-[11px] text-white/45">
-                    La pertenencia al catálogo controla si aparece como complemento; «alquilable individualmente» se conserva para compatibilidad histórica. Los productos exclusivos de venta quedan fuera. El stock físico siempre es compartido.
+                    Las dos modalidades pueden habilitarse por separado. Comparten las existencias físicas.
                   </p>
                 </div>
 
@@ -1232,7 +1270,11 @@ export default function InventoryPage() {
       />
 
       {stockManagerCombo && (() => {
-        const comboReport = getComboAvailabilityReport(stockManagerCombo.id);
+        const getReport = (wheelSize?: string) => getComboAvailabilityReport(stockManagerCombo.id, wheelSize,
+          stockWindow.date || undefined, stockWindow.time, stockWindow.duration);
+        const comboReport = getReport();
+        const wheelOptions = [...new Set(stockManagerCombo.components.flatMap(component =>
+          inventory.find(item => item.id === component.inventoryItemId)?.wheelSizes?.map(wheel => wheel.size) ?? []))];
         return (
           <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm">
             <div role="dialog" aria-modal="true" aria-labelledby="combo-stock-title" className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-brand-yellow/25 bg-brand-charcoal p-5 shadow-2xl sm:p-7">
@@ -1253,6 +1295,19 @@ export default function InventoryPage() {
                 </div>
                 <Button type="button" variant="ghost" size="icon" onClick={()=>setStockManagerCombo(null)} aria-label="Cerrar"><X className="h-5 w-5"/></Button>
               </div>
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="text-xs text-white/70">Fecha<Input type="date" value={stockWindow.date} onChange={e => setStockWindow({ ...stockWindow, date: e.target.value })} /></label>
+                <label className="text-xs text-white/70">Hora<Input type="time" value={stockWindow.time} onChange={e => setStockWindow({ ...stockWindow, time: e.target.value })} /></label>
+                <label className="text-xs text-white/70">Duración<select className="block w-full rounded border bg-brand-charcoal p-2" value={stockWindow.duration} onChange={e => setStockWindow({ ...stockWindow, duration: e.target.value })}>
+                  {[1, 2, 3, 4, 8, 24].map(hours => <option key={hours} value={`${hours} ${hours === 1 ? 'hora' : 'horas'}`}>{hours} h</option>)}
+                </select></label>
+              </div>
+              {wheelOptions.length > 0 && <ul className="mt-3 space-y-1 text-xs text-white/80" aria-label="Capacidad por aro">
+                {wheelOptions.map(size => {
+                  const report = getReport(size);
+                  return <li key={size}>Aro {size}: <strong>{report.available}</strong> · {report.bottleneckReason}</li>;
+                })}
+              </ul>}
               <div className="mt-5 space-y-4">
                 {stockManagerCombo.components.map((component, index) => {
                   const exactItem = inventory.find(candidate => candidate.id === component.inventoryItemId);

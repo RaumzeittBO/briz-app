@@ -1,3 +1,4 @@
+import { exactAddonDurationRate, exactIndividualRate, usesIndividualDurationRates, type IndividualRentalRates } from '../../functions/src/accessoryRentalRates';
 import type { ComboProduct, InventoryItem } from '@/context/StoreContext';
 
 export interface PricingSource {
@@ -20,8 +21,9 @@ export interface PricingSource {
     price1Month?: number;
     addonFlatPrice?: number;
     rentalAddonFree?: boolean;
+    individualRentalRates?: IndividualRentalRates;
     individualRentalPrice?: number;
-    addonPricingMode?: 'flat' | 'hourly';
+    addonPricingMode?: 'flat' | 'hourly' | 'duration';
 }
 
 /**
@@ -107,6 +109,7 @@ export function calculateIndividualAccessoryPrice(
     if (!isAccessoryDurationAllowedForIndividual(duration)) {
         throw new Error('El alquiler individual de accesorios no admite modalidad semanal ni mensual (máximo 24 horas).');
     }
+    if (usesIndividualDurationRates(pricing)) return (exactIndividualRate(pricing, parseDurationToHours(duration)) ?? 0) * safeQty;
     const configuredPrice = typeof pricing.individualRentalPrice === 'number' && pricing.individualRentalPrice > 0
         ? pricing.individualRentalPrice
         : DEFAULT_INDIVIDUAL_ACCESSORY_PRICE;
@@ -143,7 +146,11 @@ export function getAccessoryAddonUnitPrice(
     }
 
     // Explicit pricing mode: hourly
+    if (item.addonPricingMode === 'duration') {
+        return exactAddonDurationRate(item, parseDurationToHours(duration));
+    }
     if (item.addonPricingMode === 'hourly') {
+        if (usesIndividualDurationRates(item) && !(typeof item.pricePerHour === 'number' && Number.isFinite(item.pricePerHour) && item.pricePerHour > 0)) return null;
         const hours = parseDurationToHours(duration);
         const hourlyRate = typeof item.pricePerHour === 'number' && item.pricePerHour > 0
             ? item.pricePerHour
@@ -156,6 +163,7 @@ export function getAccessoryAddonUnitPrice(
     if (typeof customFlat === 'number' && customFlat > 0) {
         return customFlat;
     }
+    if (usesIndividualDurationRates(item) && item.addonPricingMode === 'flat') return null;
 
     // Explicit duration tiers take precedence over built-in legacy suggestions.
     const hasExplicitTier = [item.price1Hour, item.price2Hours, item.price3Hours, item.price4Hours,
@@ -219,7 +227,7 @@ export function calculateProductRentalPrice(
     if (safeQty === 0) return 0;
 
     if ('itemType' in pricing && pricing.itemType === 'accessory') {
-        if (pricing.rentalAddonFree === true) return 0;
+        if (pricing.rentalAddonFree === true && (context?.modality === 'addon' || !usesIndividualDurationRates(pricing))) return 0;
         if (context?.modality === 'addon') {
             const customFlat = Number(pricing.addonFlatPrice || 0);
             if (customFlat > 0) return customFlat * safeQty;

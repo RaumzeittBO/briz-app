@@ -1,4 +1,5 @@
 import { normalizedPhoneIdentity } from './phoneIdentity';
+import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { FieldPath, FieldValue, Timestamp, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
@@ -1262,6 +1263,10 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             } else {
                 const item = inventoryById.get(line.productId);
                 if (!item || !item.active || !item.availableForRental) throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible para alquiler.');
+                if (item.itemType === 'accessory' && usesIndividualDurationRates(item)
+                    && exactIndividualRate(item, parseDurationHours(input.duration)) === null) {
+                    throw new HttpsError('failed-precondition', `${item.name}: tarifa individual pendiente de configurar para esta duración.`);
+                }
                 if (item.hasWheelSizes && (!line.wheelSize || !item.wheelSizes?.some((wheel) => wheel.size === line.wheelSize))) {
                     throw new HttpsError('invalid-argument', 'Selecciona un aro disponible para cada bicicleta.');
                 }
@@ -1336,7 +1341,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             rentalLines.push({
                 productType: 'single', productId: item.id, productName: item.name,
                 productNameSnapshot: item.name, quantity: accessory.quantity,
-                selectedWheelSize: '', total: lineTotal, notes: 'Accesorio adicional de alquiler',
+                selectedWheelSize: '', total: lineTotal, notes: 'Accesorio adicional de alquiler', accessoryRentalMode: 'addon',
             });
             subtotal += lineTotal;
         }
@@ -2605,7 +2610,12 @@ export const updateRentalGroup = onCall(callable(), async (request) => {
                 nextRows.push({ ref: db.doc(`rentals/${line.id}`), data: { ...existing, date, pickupTime, duration } });
                 continue;
             }
-            if (!product || product.active !== true || product.availableForRental !== true) throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible.');
+            const addonLine = existing?.productId === line.productId
+                && (existing.accessoryRentalMode === 'addon' || String(existing.notes || '').includes('adicional'));
+            const editedAccessory = line.productType === 'single' ? inventoryById.get(line.productId) : undefined;
+            if (!product || product.active !== true || (addonLine && editedAccessory?.itemType === 'accessory'
+                ? !isEligibleRentalAddon(editedAccessory, combos)
+                : product.availableForRental !== true)) throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible.');
             if (role.role === 'manager' && role.store !== 'all' && product.store && product.store !== role.store) throw new HttpsError('permission-denied', 'El producto pertenece a otra tienda.');
             const item = line.productType === 'single' ? inventoryById.get(line.productId) : undefined;
             if (item?.hasWheelSizes && !line.selectedWheelSize) throw new HttpsError('invalid-argument', `Selecciona el aro para ${item.name}.`);
@@ -2615,9 +2625,16 @@ export const updateRentalGroup = onCall(callable(), async (request) => {
                 if ((component.requiresWheelSize || componentItem?.hasWheelSizes) && componentItem?.hasWheelSizes && componentItem.wheelSizes && componentItem.wheelSizes.length > 1 && !line.selectedWheelSize) throw new HttpsError('invalid-argument', 'Selecciona el aro del combo.');
                 return { inventoryItemId: component.inventoryItemId, ...(componentItem?.hasWheelSizes && line.selectedWheelSize ? { wheelSize: line.selectedWheelSize } : {}) };
             });
-            const computed = item?.itemType === 'accessory'
-                ? ((line as { notes?: string }).notes?.includes('adicional') ? calculateAccessoryAddonPrice(item, duration, line.quantity) : calculateIndividualAccessoryPrice(item, duration, line.quantity))
-                : sumLinePrice(product, duration, line.quantity);
+            const keepPrice = existing && existing.productId === line.productId && existing.productType === line.productType
+                && Number(existing.quantity) === line.quantity && existing.duration === duration;
+            let computed: number;
+            try {
+                computed = keepPrice ? Number(existing.total) : item?.itemType === 'accessory'
+                    ? (addonLine ? calculateAccessoryAddonPrice(item, duration, line.quantity) : calculateIndividualAccessoryPrice(item, duration, line.quantity))
+                    : sumLinePrice(product, duration, line.quantity);
+            } catch {
+                throw new HttpsError('failed-precondition', 'Tarifa pendiente de configurar para la modalidad y duración seleccionadas.');
+            }
             if (hasPaid && (!existing || existing.productId !== line.productId || existing.productType !== line.productType || Number(existing.quantity) !== line.quantity)) throw new HttpsError('failed-precondition', 'El pedido ya tiene un pago registrado. Cambiar productos o cantidades requiere registrar el ajuste de pago por separado.');
             const data: DocumentData = {
                 ...oldRows[0], ...(existing || {}), id: line.id || db.collection('rentals').doc().id,

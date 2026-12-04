@@ -76,6 +76,36 @@ await mkdir('test-results', { recursive: true });
   });
 const browser = await chromium.launch({ headless: true });
 try {
+  const dualBike = db.doc('inventory/visual-dual-bike');
+  const dualAccessory = db.doc('inventory/acc_remolque_mascotas');
+  const dualCombo = db.doc('combos/visual-dual-combo');
+  await Promise.all([
+    dualBike.set({ id: dualBike.id, name: 'Urbana ficticia', active: true, itemType: 'bike', availableForRental: true, hasWheelSizes: true, wheelSizes: [{ size: '26', stock: 5 }, { size: '27', stock: 2 }] }),
+    dualAccessory.set({ id: dualAccessory.id, name: 'Remolque ficticio', itemType: 'accessory', active: true, availableForRental: true, rentalCatalog: true, stock: 3, individualRentalRates: { 1: 22 }, addonPricingMode: 'duration', price1Hour: 12 }),
+    dualCombo.set({ id: dualCombo.id, name: 'Combinado por aro ficticio', active: true, availableForRental: true, components: [{ inventoryItemId: dualBike.id, quantity: 1, requiresWheelSize: true }, { inventoryItemId: dualAccessory.id, quantity: 1, requiresWheelSize: false }] }),
+  ]);
+  for (const width of [390, 1280]) {
+    const { context, page } = await signIn(null, '/admin/inventory', width);
+    await page.getByRole('tab', { name: /Combinados/ }).click();
+    const comboCard = page.getByText('Combinado por aro ficticio', { exact: true }).locator('xpath=ancestor::div[.//button[contains(.,"Gestionar stock")]][1]');
+    await comboCard.getByRole('button', { name: 'Gestionar stock' }).click();
+    const capacity = page.getByRole('list', { name: 'Capacidad por aro' });
+    await capacity.getByText(/Aro 26: 3/).waitFor();
+    await capacity.getByText(/Aro 27: 2/).waitFor();
+    await page.getByLabel('Fecha', { exact: true }).fill('2099-06-01');
+    await capacity.getByText(/Aro 26: 3/).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cerrar', exact: true }).last().click();
+    await page.getByRole('tab', { name: /Accesorios/ }).click();
+    await page.getByRole('button', { name: 'Editar Remolque ficticio' }).click();
+    assert.equal(await page.getByRole('checkbox', { name: 'Habilitar alquiler individual' }).getAttribute('aria-checked'), 'true');
+    assert.equal(await page.getByRole('checkbox', { name: 'Habilitar como complemento' }).getAttribute('aria-checked'), 'true');
+    await page.getByText('1 h · Bs', { exact: true }).waitFor();
+    await page.screenshot({ path: `test-results/dual-accessory-editor-${width}.png`, fullPage: true });
+    await context.close();
+  }
+  assert.equal((await dualAccessory.get()).get('stock'), 3);
+  console.log('PASS Playwright dual rental editor and wheel capacity at mobile and desktop widths');
   for (const [area, path] of [['inventory', '/admin/inventory'], ['shop', '/admin/shop']]) {
    for (const width of [320, 1280]) {
     const itemRef = area === 'shop' ? shopItemRef : inventoryItemRef;

@@ -15,6 +15,20 @@ import {
 } from '../src/lib/rentalPricing';
 
 // 1. INDIVIDUAL ACCESSORY RENTAL (Standalone)
+const dualTrailer: CatalogItem = {
+    id: 'acc_remolque_mascotas', name: 'Remolque ficticio', itemType: 'accessory', active: true,
+    availableForRental: true, rentalCatalog: true, stock: 3, individualRentalRates: { 1: 22, 2: 37 },
+    addonPricingMode: 'duration', price1Hour: 12, price2Hours: 19,
+};
+assert.equal(clientIndividualPrice(dualTrailer as PricingSource, '2 horas'), 37);
+assert.equal(serverIndividualPrice(dualTrailer, '2 horas', 1), 37);
+assert.equal(clientAccessoryUnitPrice(dualTrailer as PricingSource, '2 horas'), 19);
+assert.equal(serverAccessoryUnitPrice(dualTrailer, '2 horas'), 19);
+assert.equal(clientIndividualPrice(dualTrailer as PricingSource, '3 horas'), 0);
+assert.throws(() => serverIndividualPrice(dualTrailer, '3 horas', 1), /pendiente/);
+assert.equal(clientAccessoryUnitPrice(dualTrailer as PricingSource, '3 horas'), null);
+assert.throws(() => serverAccessoryUnitPrice(dualTrailer, '3 horas'), /pendiente/);
+
 const standardHelmet: CatalogItem = {
     id: 'acc_casco_adulto',
     name: 'Casco adulto',

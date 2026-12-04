@@ -18,6 +18,8 @@ import { CarouselArrows, useCarouselNavigation } from '@/components/common/Carou
 
 const RENTAL_CART_STORAGE_KEY = 'briz_rental_cart_v1';
 
+import { exactIndividualRate, individualAccessoryDurations, usesIndividualDurationRates, type IndividualRentalRates } from '../../../functions/src/accessoryRentalRates';
+
 type DisplayProduct = {
   id: string;
   name: string;
@@ -30,6 +32,7 @@ type DisplayProduct = {
   additionalImageUrls?: string[];
   type: 'single' | 'combo';
   itemType?: 'bike' | 'accessory';
+  individualRentalRates?: IndividualRentalRates;
   category?: string;
   secondaryCategories?: string[];
   hasWheelSizes: boolean;
@@ -48,6 +51,12 @@ function productCategories(product: DisplayProduct) {
 }
 
 function getRentalPriceTiers(product: DisplayProduct, lang: Language) {
+  if (product.itemType === 'accessory' && usesIndividualDurationRates(product)) {
+    return individualAccessoryDurations.flatMap(hours => {
+      const value = exactIndividualRate(product, hours);
+      return value === null ? [] : [{ label: `${hours} h`, value, accent: false }];
+    });
+  }
   const p1h = product.price1Hour || product.pricePerHour || 0;
   const p2h = product.price2Hours && product.price2Hours > 0 ? product.price2Hours : p1h * 2;
   const pDay = product.price24Hours || product.pricePerDay || 0;
@@ -151,7 +160,11 @@ export default function RentalsPage() {
     const items: DisplayProduct[] = [];
 
     // Single inventory items available for rental
-    inventory.filter(i => i.active && i.availableForRental).forEach(i => {
+    inventory.filter(i => i.active && i.availableForRental && (
+      i.itemType !== 'accessory' || !usesIndividualDurationRates(i) ||
+      individualAccessoryDurations.some(hours => exactIndividualRate(i, hours) !== null)
+    )).forEach(i => {
+      const durationRates = i.itemType === 'accessory' && usesIndividualDurationRates(i);
       items.push({
         id: i.id,
         name: i.name,
@@ -163,11 +176,13 @@ export default function RentalsPage() {
         imageUrl: i.imageUrl,
         additionalImageUrls: i.additionalImageUrls,
         type: 'single', itemType: i.itemType,
+        individualRentalRates: i.individualRentalRates,
         category: i.category,
         hasWheelSizes: i.hasWheelSizes,
         wheelSizes: i.wheelSizes,
         stock: i.hasWheelSizes ? undefined : (i.stock ?? 0),
-        pricePerHour: i.pricePerHour, priceFrom5thHour: i.priceFrom5thHour,
+        pricePerHour: durationRates ? exactIndividualRate(i, 1) ?? 0 : i.pricePerHour,
+        priceFrom5thHour: i.priceFrom5thHour,
         pricePerDay: i.pricePerDay, pricePerWeek: i.pricePerWeek, pricePerMonth: i.pricePerMonth,
         price1Hour: i.price1Hour, price2Hours: i.price2Hours, price3Hours: i.price3Hours,
         price4Hours: i.price4Hours, price8Hours: i.price8Hours, price24Hours: i.price24Hours,
@@ -337,7 +352,7 @@ export default function RentalsPage() {
   ) => {
     if (productsList.length === 0) return null;
 
-    const minPrice = Math.min(...productsList.map(p => p.pricePerHour));
+    const minPrice = Math.min(...productsList.map(p => p.pricePerHour).filter(price => price > 0));
     const displayMinPrice = minPrice !== Infinity ? minPrice : 0;
 
     return (

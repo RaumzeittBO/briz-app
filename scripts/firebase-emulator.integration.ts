@@ -389,6 +389,45 @@ try {
     }), /datos de entrega/i);
     pass('Transport prices, pending quotes, coordinate validation and outbox payload use the same server decision');
     await adminDb.collection('_requestLimits').doc(transportRateLimitId).delete();
+    const trailerId = 'acc_remolque_mascotas';
+    const trailerRef = adminDb.collection('inventory').doc(trailerId);
+    await trailerRef.set({
+        id: trailerId, name: 'Remolque ficticio', active: true, itemType: 'accessory',
+        availableForRental: true, rentalCatalog: true, stock: 3,
+        individualRentalRates: { 1: 22, 2: 37 }, addonPricingMode: 'duration', price1Hour: 12, price2Hours: 19,
+    });
+    const trailerDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 120 * 86_400_000));
+    const standaloneTrailer = {
+        ...booking, accessories: [], date: trailerDate,
+        lines: [{ productType: 'single', productId: trailerId, quantity: 2 }],
+    };
+    const trailerRental = await call<{ total: number; rentalIds: string[] }>(userA.functions, 'createRentalGroup', {
+        ...standaloneTrailer, idempotencyKey: `trailer_solo_${crypto.randomUUID()}`,
+    });
+    assert.equal(trailerRental.total, 44);
+    const trailerAddon = await call<{ total: number; rentalIds: string[] }>(userA.functions, 'createRentalGroup', {
+        ...booking, date: trailerDate, accessories: [{ itemId: trailerId, quantity: 1 }],
+        idempotencyKey: `trailer_addon_${crypto.randomUUID()}`,
+    });
+    assert.equal(trailerAddon.total, 32);
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        ...standaloneTrailer, idempotencyKey: `trailer_overlap_${crypto.randomUUID()}`,
+    }), /inventario|stock|disponible|quedan/i);
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        ...standaloneTrailer, pickupTime: '13:00', duration: '3 horas', idempotencyKey: `trailer_missing_${crypto.randomUUID()}`,
+    }), /tarifa individual pendiente/i);
+    assert.equal((await trailerRef.get()).get('stock'), 3, 'Pending requests must not duplicate or deduct physical stock.');
+    await call(userA.functions, 'adminRentalAction', { action: 'confirm', rentalIds: trailerRental.rentalIds });
+    await call(userA.functions, 'adminRentalAction', { action: 'confirm', rentalIds: trailerAddon.rentalIds });
+    assert.equal((await trailerRef.get()).get('stock'), 0);
+    await call(userA.functions, 'adminRentalAction', { action: 'deliver', rentalIds: trailerRental.rentalIds });
+    await call(userA.functions, 'adminRentalAction', { action: 'return', rentalIds: trailerRental.rentalIds, damagedUnits: 0 });
+    assert.equal((await trailerRef.get()).get('stock'), 2);
+    await call(userA.functions, 'adminRentalAction', { action: 'deliver', rentalIds: trailerAddon.rentalIds });
+    await call(userA.functions, 'adminRentalAction', { action: 'return', rentalIds: trailerAddon.rentalIds, damagedUnits: 0 });
+    assert.equal((await trailerRef.get()).get('stock'), 3);
+    await adminDb.collection('_requestLimits').doc(transportRateLimitId).delete();
+    pass('Trailer: standalone tiers and add-on tiers price independently, sharing one physical stock');
     const first = await call<{ reservationCode: string; total: number; duplicate: boolean }>(userA.functions, 'createRentalGroup', booking);
     assert.equal(first.total, 27, 'Server uses current catalog rates and ignores submitted total.');
     assert.equal(first.duplicate, false);
