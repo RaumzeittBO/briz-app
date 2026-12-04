@@ -360,6 +360,35 @@ try {
         date: tomorrowBolivia(), pickupTime: '10:00', duration: '1 hora',
         paymentMethod: 'Efectivo', total: 0,
     };
+    const transportRateLimitId = `reservations_${createHash('sha256').update(userA.uid).digest('hex')}`;
+    await adminDb.collection('_requestLimits').doc(transportRateLimitId).delete();
+    for (const [index, test] of [
+        { delivery: true, pickup: false, lat: -17.38, lng: -66.15, expected: [30] },
+        { delivery: false, pickup: true, lat: -17.38, lng: -66.15, expected: [30] },
+        { delivery: true, pickup: true, lat: -17.32, lng: -66.33, expected: [0, 0] },
+        { delivery: false, pickup: false, lat: -17.38, lng: -66.15, expected: [] },
+    ].entries()) {
+        const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + (70 + index) * 86_400_000));
+        const { delivery, pickup, lat, lng, expected } = test;
+        const result = await call<{ reservationCode: string }>(userA.functions, 'createRentalGroup', {
+            ...booking, accessories: [], date, idempotencyKey: `transport_${crypto.randomUUID()}`,
+            transport: { delivery, pickup, lat, lng, address: 'Dirección ficticia de Emulator' },
+        });
+        const group = await adminDb.collection('rentals').where('reservationCode', '==', result.reservationCode).get();
+        const services = group.docs.filter(doc => /^srv_/.test(doc.get('productId')));
+        assert.deepEqual(services.map(doc => doc.get('total')), expected);
+        assert.ok(services.every(doc => doc.get('transportQuoteStatus') === (doc.get('total') > 0 ? 'priced' : 'pending_quote')));
+        const outbox = await adminDb.collection('telegramOutbox').where('reservationCode', '==', result.reservationCode).get();
+        const payload = outbox.docs[0].get('payload');
+        assert.equal(payload.customerCI, undefined);
+        assert.equal(payload.transportMapsLink, delivery || pickup ? `https://www.google.com/maps/?q=${lat},${lng}` : undefined);
+    }
+    await assert.rejects(() => call(userA.functions, 'createRentalGroup', {
+        ...booking, idempotencyKey: `bad_transport_${crypto.randomUUID()}`,
+        transport: { delivery: true, pickup: false, lat: -100, lng: -66, address: 'Dirección ficticia' },
+    }), /datos de entrega/i);
+    pass('Transport prices, pending quotes, coordinate validation and outbox payload use the same server decision');
+    await adminDb.collection('_requestLimits').doc(transportRateLimitId).delete();
     const first = await call<{ reservationCode: string; total: number; duplicate: boolean }>(userA.functions, 'createRentalGroup', booking);
     assert.equal(first.total, 27, 'Server uses current catalog rates and ignores submitted total.');
     assert.equal(first.duplicate, false);
@@ -681,8 +710,13 @@ try {
         date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 20 * 24 * 60 * 60 * 1000)),
         pickupTime: '10:00', duration: '1 hora', paymentMethod: 'Efectivo', idempotencyKey: `manual_pending_future_${crypto.randomUUID()}`,
     }), /atención inmediata|día actual/i, 'Pending customer is limited to a same-day counter walk-in, not a future booking.');
-    const pendingWalkInDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date());
-    const pendingWalkInTime = '16:00';
+    const walkInNow = new Date();
+    const pendingWalkInDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(walkInNow);
+    const pendingWalkInTime = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(walkInNow);
+    const walkInWeekday = new Intl.DateTimeFormat('en-US', { timeZone: 'America/La_Paz', weekday: 'long' }).format(walkInNow).toLowerCase();
+    await adminDb.doc('settings/public_business').update({ [`hours.${walkInWeekday}`]: { closed: false, open: '00:00', close: '23:59' } });
     const quickWalkIn = {
         adminManual: true, adminCustomerPending: true, adminPaymentStatus: 'unpaid', adminImmediateWalkIn: true,
         lines: [{ productId: 'bike-emulator', productType: 'single', quantity: 1, wheelSize: '26' }],

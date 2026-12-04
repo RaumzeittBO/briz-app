@@ -1,3 +1,4 @@
+import { phoneIdentity } from '@/lib/phoneIdentity';
 import { useEffect, useState } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -117,7 +118,7 @@ export default function CustomersPage() {
     const handleSave = (e: React.FormEvent) => {
         e.preventDefault();
         if (modalMode === 'add') {
-            const phoneKey = (value: string) => value.replace(/\D/g, '').slice(-8);
+            const phoneKey = phoneIdentity;
             const ciKey = (value: string) => value.trim().toLocaleUpperCase().replace(/[\s.-]/g, '');
             const duplicate = customers.find(customer =>
                 (phoneKey(current.phone || '') && phoneKey(current.phone || '') === phoneKey(customer.phone || ''))

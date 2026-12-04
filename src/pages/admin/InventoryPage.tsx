@@ -1189,10 +1189,12 @@ export default function InventoryPage() {
                               {componentCandidates.map(i=><option key={i.id} value={i.id} className="bg-brand-charcoal">{i.name} · {i.itemType==='bike'?'Bicicleta':'Accesorio'} · {i.store || 'Sucursal general'}</option>)}
                             </select>
                             <label className="w-full min-w-0 space-y-1">
-                              <span className="block text-center text-[9px] font-black text-white/55 uppercase">Cantidad</span>
+                              <span className="block text-center text-[9px] font-black text-white/55 uppercase">Unidades por combo</span>
                               <Input aria-label={`Cantidad componente ${idx + 1}`} type="number" min={1} value={toEditableNumber(comp.quantity)} onChange={e=>updateComponent(idx,{quantity:e.target.value === '' ? '' as any : Number(e.target.value)})} className="h-10 w-full min-w-0 rounded-xl border-white/10 bg-black/20 px-2 text-center font-black text-brand-yellow" />
                             </label>
-                            {selectedItem?.hasWheelSizes && <Badge className="max-w-full whitespace-nowrap bg-brand-yellow/10 text-brand-yellow text-[8px] font-bold border-0">Requiere aro</Badge>}
+                            {selectedItem?.hasWheelSizes && <span className="min-w-0 text-xs text-brand-yellow">
+                              Aros del producto: {selectedItem.wheelSizes?.map(wheel => wheel.size).join(', ') || 'sin configurar'}. Se elige al alquilar.
+                            </span>}
                             <Button type="button" variant="ghost" aria-label={`Quitar ${selectedItem?.name || 'componente'}`} title={editItem.components.length <= 1 ? 'Un combo debe conservar al menos un componente' : 'Quitar componente'} disabled={editItem.components.length <= 1} className="h-9 min-w-9 gap-1.5 whitespace-nowrap rounded-lg px-2 text-red-200 hover:bg-red-500/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-30" onClick={()=>removeComponent(idx)}>
                               <Trash2 className="h-4 w-4"/><span className="hidden text-[10px] font-black sm:inline">Quitar</span>
                             </Button>

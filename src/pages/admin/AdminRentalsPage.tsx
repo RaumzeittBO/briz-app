@@ -1,3 +1,4 @@
+import { phoneIdentity } from '@/lib/phoneIdentity';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -253,8 +254,8 @@ const isPastDue = (group: GroupedRental): boolean => {
 
 const comparePhones = (p1?: string, p2?: string): boolean => {
   if (!p1 || !p2) return false;
-  const c1 = p1.replace(/\D/g, '').slice(-8);
-  const c2 = p2.replace(/\D/g, '').slice(-8);
+  const c1 = phoneIdentity(p1);
+  const c2 = phoneIdentity(p2);
   return c1.length >= 7 && c1 === c2;
 };
 
@@ -3266,7 +3267,7 @@ export default function AdminRentalsPage() {
                           const price = deliveryItem ? deliveryItem.total : 0;
                           return (
                             <p className="flex items-center gap-1.5 font-bold">
-                              🚚 Requiere Servicio de Entrega ({price > 0 ? `+Bs. ${price}` : 'A coordinar / Bs. 0'})
+                              🚚 Requiere Servicio de Entrega ({price > 0 ? `+Bs. ${price}` : 'Transporte pendiente de cotización'})
                             </p>
                           );
                         })()}
@@ -3275,7 +3276,7 @@ export default function AdminRentalsPage() {
                           const price = pickupItem ? pickupItem.total : 0;
                           return (
                             <p className="flex items-center gap-1.5 font-bold">
-                              🔄 Requiere Servicio de Recojo ({price > 0 ? `+Bs. ${price}` : 'A coordinar / Bs. 0'})
+                              🔄 Requiere Servicio de Recojo ({price > 0 ? `+Bs. ${price}` : 'Transporte pendiente de cotización'})
                             </p>
                           );
                         })()}

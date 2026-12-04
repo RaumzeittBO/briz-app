@@ -1,3 +1,4 @@
+import { normalizedPhoneIdentity } from './phoneIdentity';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { FieldPath, FieldValue, Timestamp, getFirestore, type DocumentData, type DocumentReference, type DocumentSnapshot, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
@@ -78,10 +79,6 @@ function cleanString(value: unknown, max: number): string {
     return value.trim().slice(0, max);
 }
 
-function normalizedPhoneIdentity(value: unknown): string {
-    return String(value || '').replace(/\D/g, '').slice(-8);
-}
-
 function normalizedCustomerCI(value: unknown): string {
     return String(value || '').trim().toUpperCase().replace(/[\s.-]/g, '');
 }
@@ -89,7 +86,10 @@ function normalizedCustomerCI(value: unknown): string {
 function phoneLookupCandidates(value: unknown): string[] {
     const raw = cleanString(value, 40);
     const digits = raw.replace(/\D/g, '');
-    const local = digits.slice(-8);
+    const identity = normalizedPhoneIdentity(raw);
+    if (!identity) return raw ? [raw] : [];
+    if (!/^591\d{8}$/.test(identity)) return [...new Set([raw, digits, identity, `+${identity}`, `00${identity}`].filter(Boolean))];
+    const local = identity.slice(3);
     if (!local) return raw ? [raw] : [];
     const spacedLocal = `${local.slice(0, 4)} ${local.slice(4)}`;
     return [...new Set([raw, digits, local, `591${local}`, `+591${local}`, `591 ${local}`, `+591 ${local}`, spacedLocal, `+591 ${spacedLocal}`].filter(Boolean))];
@@ -193,7 +193,10 @@ function validateBooking(data: unknown): BookingRequest {
             || typeof data.transport.lat !== 'number'
             || typeof data.transport.lng !== 'number'
             || !Number.isFinite(data.transport.lat)
-            || !Number.isFinite(data.transport.lng)) {
+            || !Number.isFinite(data.transport.lng)
+            || Math.abs(data.transport.lat) > 90 || Math.abs(data.transport.lng) > 180
+            || (data.transport.lat === 0 && data.transport.lng === 0)
+            || ((data.transport.delivery || data.transport.pickup) && !data.transport.address.trim())) {
             throw new HttpsError('invalid-argument', 'Los datos de entrega no son válidos.');
         }
         transport = {
@@ -1340,11 +1343,11 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         const deliveryZone = input.transport && isInsideDeliveryZone(input.transport.lat, input.transport.lng);
         const transportFee = deliveryZone ? shippingFee(bikes) : 0;
         if (input.transport?.delivery) {
-            rentalLines.push({ productType: 'single', productId: 'srv_delivery', productName: 'Servicio de entrega', productNameSnapshot: 'Servicio de entrega', quantity: 1, selectedWheelSize: '', total: transportFee, deliveryService: true });
+            rentalLines.push({ productType: 'single', productId: 'srv_delivery', productName: 'Servicio de entrega', productNameSnapshot: 'Servicio de entrega', quantity: 1, selectedWheelSize: '', total: transportFee, deliveryService: true, transportQuoteStatus: transportFee > 0 ? 'priced' : 'pending_quote' });
             subtotal += transportFee;
         }
         if (input.transport?.pickup) {
-            rentalLines.push({ productType: 'single', productId: 'srv_pickup', productName: 'Servicio de recojo', productNameSnapshot: 'Servicio de recojo', quantity: 1, selectedWheelSize: '', total: transportFee, pickupService: true });
+            rentalLines.push({ productType: 'single', productId: 'srv_pickup', productName: 'Servicio de recojo', productNameSnapshot: 'Servicio de recojo', quantity: 1, selectedWheelSize: '', total: transportFee, pickupService: true, transportQuoteStatus: transportFee > 0 ? 'priced' : 'pending_quote' });
             subtotal += transportFee;
         }
         const discountRate = ['BRIZ10', 'DESCUENTO'].includes(input.discountCode || '') ? 0.1 : 0;
@@ -1491,13 +1494,17 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             payload: {
                 total,
                 customerName: customerFields.customerName,
-                customerPhone: customerFields.customerPhone,
-                customerCI: customerFields.customerCI,
                 date: input.date,
                 pickupTime: input.pickupTime,
                 duration: input.duration,
                 paymentMethod: input.paymentMethod,
-                items: groupDocs.map((rental) => ({ name: rental.productNameSnapshot, quantity: rental.quantity, total: rental.total, notes: rental.notes })),
+                ...(input.transport && (input.transport.delivery || input.transport.pickup) ? {
+                    transportAddress: input.transport.address,
+                    transportMapsLink: `https://www.google.com/maps/?q=${input.transport.lat},${input.transport.lng}`,
+                } : {}),
+                items: rentalLines.map((rental) => ({ name: rental.productNameSnapshot, quantity: rental.quantity, total: rental.total,
+                    ...(rental.transportQuoteStatus ? { transportQuoteStatus: rental.transportQuoteStatus } : {}),
+                })),
             },
         });
         // The public projection contains only the resource, interval, quantity and status.
@@ -3188,8 +3195,13 @@ export const sendReservationNotification = onDocumentCreated({
     const data = snapshot.data();
     const payload = data.payload || {};
     const escape = (value: unknown) => String(value || '').replace(/[&<>]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character]!);
-    const lines = Array.isArray(payload.items) ? payload.items.map((item: Record<string, unknown>) => `• ${item.quantity}x ${escape(item.name)} — Bs. ${Number(item.total) || 0}`).join('\n') : '';
-    const message = `🚲 <b>NUEVA RESERVA</b>\nCódigo: <code>${escape(data.reservationCode)}</code>\nCliente: ${escape(payload.customerName)}\nTeléfono: ${escape(payload.customerPhone)}\nCI: <code>${escape(payload.customerCI)}</code>\nFecha: ${escape(payload.date)} ${escape(payload.pickupTime)}\nDuración: ${escape(payload.duration)}\nTotal: Bs. ${Number(payload.total) || 0}\n${lines}`;
+    const lines = Array.isArray(payload.items) ? payload.items.map((item: Record<string, unknown>) => {
+        const tariff = item.transportQuoteStatus === 'pending_quote'
+            ? 'Transporte pendiente de cotización' : `Bs. ${Number(item.total) || 0}`;
+        return `• ${Number(item.quantity) || 0}x ${escape(item.name)} — ${tariff}`;
+    }).join('\n') : '';
+    const location = payload.transportMapsLink ? `\nDirección: ${escape(payload.transportAddress)}\nMapa: ${escape(payload.transportMapsLink)}` : '';
+    const message = `🚲 <b>NUEVA RESERVA</b>\nCódigo: <code>${escape(data.reservationCode)}</code>\nCliente: ${escape(payload.customerName)}\nFecha: ${escape(payload.date)} ${escape(payload.pickupTime)}\nDuración: ${escape(payload.duration)}\nTotal: Bs. ${Number(payload.total) || 0}\n${lines}${location}`;
     let response: Response;
     let telegramResult: { ok?: boolean; error_code?: number };
     try {

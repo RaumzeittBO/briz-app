@@ -11,6 +11,7 @@ declare global {
 }
 
 interface DeliveryMapPickerProps {
+    onLocationInvalidated: () => void;
     onLocationSelected: (address: string, latLng: { lat: number; lng: number }, isInside: boolean) => void;
     initialAddress?: string;
     initialLatLng?: { lat: number; lng: number } | null;
@@ -32,6 +33,7 @@ const COCHABAMBA_CENTER = { lat: -17.393698, lng: -66.157125 };
 
 export default function DeliveryMapPicker({
     onLocationSelected,
+    onLocationInvalidated,
     initialAddress = '',
     initialLatLng = null
 }: DeliveryMapPickerProps) {
@@ -47,6 +49,7 @@ export default function DeliveryMapPicker({
 
     // Instances references
     const googleMapInstance = useRef<google.maps.Map | null>(null);
+    const selectionVersion = useRef(0);
     const markerInstance = useRef<google.maps.Marker | null>(null);
 
     const isInsideZone = (lat: number, lng: number): boolean => {
@@ -150,6 +153,7 @@ export default function DeliveryMapPicker({
                 const place = autocomplete.getPlace();
                 if (!place.geometry || !place.geometry.location) return;
 
+                selectionVersion.current++;
                 const lat = place.geometry.location.lat();
                 const lng = place.geometry.location.lng();
                 const newPos = { lat, lng };
@@ -177,8 +181,11 @@ export default function DeliveryMapPicker({
             const newPos = { lat, lng };
             setSelectedPos(newPos);
 
+            const version = ++selectionVersion.current;
+            onLocationInvalidated();
             const geocoder = new window.google.maps.Geocoder();
             geocoder.geocode({ location: newPos }, (results: any, status: any) => {
+                if (version !== selectionVersion.current) return;
                 let address = '';
                 if (status === 'OK' && results && results[0]) {
                     address = results[0].formatted_address;
@@ -203,8 +210,11 @@ export default function DeliveryMapPicker({
             marker.setPosition(newPos);
             setSelectedPos(newPos);
 
+            const version = ++selectionVersion.current;
+            onLocationInvalidated();
             const geocoder = new window.google.maps.Geocoder();
             geocoder.geocode({ location: newPos }, (results: any, status: any) => {
+                if (version !== selectionVersion.current) return;
                 let address = '';
                 if (status === 'OK' && results && results[0]) {
                     address = results[0].formatted_address;
@@ -234,9 +244,12 @@ export default function DeliveryMapPicker({
             return;
         }
 
+        const locationVersion = ++selectionVersion.current;
+        onLocationInvalidated();
         setLoadingLocation(true);
         navigator.geolocation.getCurrentPosition(
             (position) => {
+                if (locationVersion !== selectionVersion.current) { setLoadingLocation(false); return; }
                 const lat = position.coords.latitude;
                 const lng = position.coords.longitude;
                 const newPos = { lat, lng };
@@ -251,9 +264,11 @@ export default function DeliveryMapPicker({
                     markerInstance.current.setPosition(newPos);
                 }
 
+                const version = locationVersion;
                 const geocoder = new window.google.maps.Geocoder();
                 geocoder.geocode({ location: newPos }, (results: google.maps.GeocoderResult[] | null, status: google.maps.GeocoderStatus) => {
-                    let address = '';
+                    if (version !== selectionVersion.current) return;
+                let address = '';
                     if (status === 'OK' && results && results[0]) {
                         address = results[0].formatted_address;
                     } else {
@@ -288,7 +303,7 @@ export default function DeliveryMapPicker({
                         ref={inputRef}
                         type="text"
                         value={addressText}
-                        onChange={(e) => setAddressText(e.target.value)}
+                        onChange={(e) => { selectionVersion.current++; setAddressText(e.target.value); setLoadingLocation(false); onLocationInvalidated(); }}
                         placeholder={language === 'es' ? 'Busca tu dirección de envío...' : 'Search your delivery address...'}
                         className="bg-white border-brand-yellow/30 text-brand-black text-xs font-bold h-11 pr-8 rounded-xl focus-visible:ring-brand-yellow placeholder:text-gray-400"
                     />
