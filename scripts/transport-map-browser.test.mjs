@@ -42,6 +42,9 @@ try {
     class Geocoder { geocode(_options, callback) { window.resolveAddress = callback; } }
     class Autocomplete { addListener() {} }
     window.google = { maps: { Map, Marker, Polygon: class {}, Geocoder, places: { Autocomplete }, LatLngBounds: class {}, Animation: { DROP: 1 } } };
+    Object.defineProperty(navigator, 'geolocation', { value: {
+      getCurrentPosition(_success, failure) { failure({ code: 1, message: 'Synthetic permission denial' }); },
+    } });
   });
   await page.route('http://127.0.0.1:23987/__transport_test', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$=()=>{}; window.$RefreshSig$=()=>t=>t; window.__vite_plugin_react_preamble_installed__=true; import("/transport-map-test.js")</script>' }));
   await page.goto('http://127.0.0.1:23987/__transport_test');
@@ -62,7 +65,10 @@ try {
   await click();
   await resolve();
   await page.waitForFunction(() => window.selection?.point?.lng === -66.15);
-  console.log('PASS Playwright: default point unconfirmed, typing invalidates marker, stale geocoding ignored, explicit reselect accepted');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByTitle(/obtener mi ubicación actual|use my current location/i).click();
+  assert.equal(await page.evaluate(() => window.selection), null);
+  console.log('PASS Playwright: default point unconfirmed, typing invalidates marker, stale geocoding ignored, explicit reselect accepted, denied geolocation leaves no selection');
 } finally {
   await browser?.close();
   await vite.close();

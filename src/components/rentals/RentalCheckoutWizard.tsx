@@ -1517,6 +1517,9 @@ export default function RentalCheckoutWizard({
                                             />
                                             <p className="text-[9px] text-brand-black/40 text-center uppercase font-maiandra leading-relaxed">
                                                 *El total a transferir es Bs. {finalTotal.toFixed(2)}.*
+                                                {(deliveryChecked || pickupChecked) && !transportHasPrice && (
+                                                    <span className="block">El importe no incluye el transporte pendiente de cotización.</span>
+                                                )}
                                             </p>
                                         </motion.div>
                                     )}

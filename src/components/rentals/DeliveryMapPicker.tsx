@@ -303,7 +303,13 @@ export default function DeliveryMapPicker({
                         ref={inputRef}
                         type="text"
                         value={addressText}
-                        onChange={(e) => { selectionVersion.current++; setAddressText(e.target.value); setLoadingLocation(false); onLocationInvalidated(); }}
+                        onChange={(e) => {
+                            selectionVersion.current++;
+                            setAddressText(e.target.value);
+                            setSelectedPos(null);
+                            setLoadingLocation(false);
+                            onLocationInvalidated();
+                        }}
                         placeholder={language === 'es' ? 'Busca tu dirección de envío...' : 'Search your delivery address...'}
                         className="bg-white border-brand-yellow/30 text-brand-black text-xs font-bold h-11 pr-8 rounded-xl focus-visible:ring-brand-yellow placeholder:text-gray-400"
                     />
