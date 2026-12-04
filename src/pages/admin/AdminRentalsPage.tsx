@@ -1435,7 +1435,11 @@ export default function AdminRentalsPage() {
                     {stock === 0 && <p role="status" className="text-[10px] font-semibold text-amber-200">{availabilityReason || 'Sin disponibilidad para el horario consultado'}</p>}
                     {stock > 0 && item.type === 'single' && item.itemType === 'accessory' ? (
                       <div className="text-right text-[10px] font-bold text-brand-yellow">
-                        <p>Solo: Bs. {calculatePrice('single', item.id, newRentalForm.duration, 1)}</p>
+                        <p>Individual: {(() => {
+                          const price = calculatePrice('single', item.id, newRentalForm.duration, 1);
+                          return price > 0 || (item.id !== 'acc_remolque_mascotas' && !('individualRentalRates' in item))
+                            ? `Bs. ${price}` : 'Pendiente de configurar';
+                        })()}</p>
                         <p className="text-white/60">Como adicional: {getAccessoryAddonUnitPrice(item, newRentalForm.duration) === null ? 'tarifa pendiente' : `Bs. ${getAccessoryAddonUnitPrice(item, newRentalForm.duration)}`}</p>
                       </div>
                     ) : stock > 0 ? <p className="text-right text-[10px] font-bold text-brand-yellow">{isFreeTime ? 'Tarifa liquidada al devolver' : `Desde Bs. ${calculatePrice(isCombo ? 'combo' : 'single', item.id, newRentalForm.duration, 1)}`}</p> : null}

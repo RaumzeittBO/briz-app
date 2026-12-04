@@ -1,3 +1,4 @@
+import type { IndividualRentalRates } from '../../functions/src/accessoryRentalRates';
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
     collection,
@@ -114,8 +115,9 @@ export interface InventoryItem {
     pricePerMonth: number;
     salePrice?: number;
     addonFlatPrice?: number;
+    individualRentalRates?: IndividualRentalRates;
     individualRentalPrice?: number;
-    addonPricingMode?: 'flat' | 'hourly';
+    addonPricingMode?: 'flat' | 'hourly' | 'duration';
 
     // Pricing tiers
     price1Hour?: number;

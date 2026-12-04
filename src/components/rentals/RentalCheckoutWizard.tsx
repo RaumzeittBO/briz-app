@@ -15,6 +15,7 @@ import { t, getLocalizedField } from '@/lib/translations';
 import { getReservationReceiptCopy } from '@/lib/reservationReceiptCopy';
 import { getValidProductImages } from '@/lib/productGallery';
 import DeliveryMapPicker from './DeliveryMapPicker';
+import { usesIndividualDurationRates } from '../../../functions/src/accessoryRentalRates';
 import { addDaysToDateString, toBoliviaDateString } from '@/lib/dateUtils';
 import { getAccessoryAddonUnitPrice, parseDurationToHours } from '@/lib/rentalPricing';
 import { getRentalInventoryDemands } from '@/lib/rentalAvailability';
@@ -312,6 +313,12 @@ export default function RentalCheckoutWizard({
     const [confirmedTotal, setConfirmedTotal] = useState(0);
 
     // Dynamic computations for subtotals and totals
+    const individualTariffPending = (productId: string, productType?: string) => {
+        const product = productType !== 'combo' ? inventory.find(entry => entry.id === productId) : undefined;
+        return product?.itemType === 'accessory' && usesIndividualDurationRates(product)
+            && calculatePrice('single', product.id, duration, 1) <= 0;
+    };
+    const missingIndividualTariff = cart.some(item => individualTariffPending(item.product.id, item.product.type));
     const itemsSubtotal = useMemo(() => {
         return cart.reduce((sum, item) => {
             const unitPrice = calculatePrice(item.product.type || 'single', item.product.id, duration, 1);
@@ -596,6 +603,10 @@ export default function RentalCheckoutWizard({
         if (cart.length === 0) {
             alert('Tu carrito está vacío. Agrega una bicicleta para continuar.');
             setStep(1);
+            return;
+        }
+        if (missingIndividualTariff) {
+            alert(language === 'es' ? 'Hay un accesorio sin tarifa individual para esta duración.' : 'An accessory has no standalone rate for this duration.');
             return;
         }
 
@@ -1382,9 +1393,12 @@ export default function RentalCheckoutWizard({
                         </div>
 
                         {/* Step 3 Alquilar CTA */}
+                        {missingIndividualTariff && <p role="alert" className="text-sm font-semibold text-amber-900">
+                            {language === 'es' ? 'Hay un accesorio con tarifa pendiente de configurar para esta duración. Elige otra duración o retíralo del carrito.' : 'An accessory has no rate for this duration. Choose a different duration or remove it from the cart.'}
+                        </p>}
                         <Button
                             onClick={handleAlquilarAhora}
-                            disabled={Boolean(cartAvailabilityConflict) || !scheduleResult.valid}
+                            disabled={Boolean(cartAvailabilityConflict) || !scheduleResult.valid || missingIndividualTariff}
                             className="w-full bg-brand-yellow hover:bg-brand-yellow-light text-brand-black font-black rounded-2xl h-14 uppercase text-xs tracking-widest font-sans cursor-pointer shadow-md shadow-brand-yellow/10 disabled:opacity-50"
                         >
                             {language === 'es' ? 'Alquilar ahora' : 'Rent now'}
@@ -1418,7 +1432,9 @@ export default function RentalCheckoutWizard({
                                     return (
                                         <div key={item.id} className="flex justify-between">
                                             <span>{item.quantity}x {t(item.product.name, language as any)} {item.selectedWheelSize ? `(Aro ${item.selectedWheelSize})` : ''}</span>
-                                            <span>Bs. {(price * item.quantity).toFixed(2)}</span>
+                                            <span>{individualTariffPending(item.product.id, item.product.type)
+                                                ? (language === 'es' ? 'Tarifa pendiente de configurar' : 'Rate not configured')
+                                                : `Bs. ${(price * item.quantity).toFixed(2)}`}</span>
                                         </div>
                                     );
                                 })}
@@ -1592,7 +1608,7 @@ export default function RentalCheckoutWizard({
                         {/* Finalize order Button */}
                         <Button
                             onClick={handleFinalizeOrder}
-                            disabled={loading || Boolean(cartAvailabilityConflict) || !scheduleResult.valid}
+                            disabled={loading || Boolean(cartAvailabilityConflict) || !scheduleResult.valid || missingIndividualTariff}
                             className="w-full bg-brand-yellow hover:bg-brand-yellow-light text-brand-black font-black rounded-2xl h-14 uppercase text-xs tracking-widest font-sans cursor-pointer shadow-md shadow-brand-yellow/10"
                         >
                             {loading ? (language === 'es' ? 'Procesando Reserva...' : 'Processing Booking...') : (language === 'es' ? 'FINALIZAR EL PEDIDO' : 'COMPLETE BOOKING')}
