@@ -358,7 +358,7 @@ export function resizeComboDemand(snapshot: ComboDemandSnapshot, previousQuantit
 }
 
 export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productId' | 'quantity' | 'selectedWheelSize' | 'componentSelections' | 'selectedAccessories' | 'comboDemandSnapshot'>, inventory: CatalogItem[], combos: Combo[]): Demand[] {
-    if (rental.productId.startsWith('srv_')) return [];
+    if (typeof rental.productId !== 'string' || !rental.productId || rental.productId.startsWith('srv_')) return [];
     const qty = Math.floor(Number(rental.quantity));
     if (!Number.isFinite(qty) || qty <= 0) return [];
     const result: Demand[] = [];
