@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Search, Plus, Edit, Trash2, Image as ImageIcon, Bike, Wrench, Layers, X, Settings, GripVertical, ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useStore } from '@/context/StoreContext';
 import type { InventoryItem, ComboProduct, WheelSizeEntry, ComboComponent } from '@/context/StoreContext';
-import { getRentalInventoryDemands, findComboComponentItem } from '@/lib/rentalAvailability';
+import { getRentalInventoryDemands, findComboComponentItem, getComboAvailabilityDiagnostics } from '@/lib/rentalAvailability';
 import { validateComboComponentLink } from '@/lib/comboComponentLink';
 import { describeComboAvailabilityIssue } from '@/lib/comboAvailabilityStatus';
 import { InventoryDraftConflictError, createInventoryDraftPatch, getInventoryContentFieldsToClear, rebaseInventoryDraftAfterConflict, type WheelSizeDraftConflict } from '@/lib/inventoryDraft';
@@ -1228,6 +1228,17 @@ export default function InventoryPage() {
                         </Button>
                       </div>
                       {editItem.components.length === 0 && <p className="text-center py-4 text-white/20 text-xs font-bold">Agrega al menos un componente</p>}
+                      {editItem.components.length > 0 && editItem.components.every((part: ComboComponent) =>
+                        part.inventoryItemId && Number.isSafeInteger(part.quantity) && part.quantity > 0) && (() => {
+                        const report = getComboAvailabilityDiagnostics({ inventory, combos, rentals, combo: editItem });
+                        return <section aria-label="Vista previa de composición" className="rounded-lg bg-black/30 p-3 text-sm text-white/80">
+                          <p className="font-bold">Consumo por alquiler</p>
+                          <ul>{editItem.components.map((part: ComboComponent, index: number) =>
+                            <li key={index}>{part.quantity} × {inventory.find(item => item.id === part.inventoryItemId)?.name || part.inventoryItemId}</li>)}</ul>
+                          <p className="mt-2">Capacidad calculada actual: {report.available}</p>
+                          {report.bottleneckReason && <p className="text-brand-yellow">{report.bottleneckReason}</p>}
+                        </section>;
+                      })()}
                       {editItem.components.map((comp:ComboComponent, idx:number) => {
                         const selectedItem = inventory.find(i=>i.id===comp.inventoryItemId);
                         const comboStore = String(('store' in editItem ? editItem.store : undefined) || 'all');
