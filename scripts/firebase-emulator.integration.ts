@@ -24,16 +24,25 @@ const clients: Array<{ app: ReturnType<typeof initializeApp>; auth: ReturnType<t
 
 function pass(label: string): void { console.log(`PASS ${label}`); }
 
+const authEmulatorUrl = 'http://' + (process.env.FIREBASE_AUTH_EMULATOR_HOST || '127.0.0.1:9099');
+const endpoint = (value: string) => {
+    const [host, port] = value.split(':');
+    return [host, Number(port)] as const;
+};
+const [firestoreEmulatorHost, firestoreEmulatorPort] = endpoint(process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080');
+const [functionsEmulatorHost, functionsEmulatorPort] = endpoint(process.env.BRIZ_INTEGRATION_FUNCTIONS_HOST || '127.0.0.1:5001');
+const [storageEmulatorHost, storageEmulatorPort] = endpoint(process.env.FIREBASE_STORAGE_EMULATOR_HOST || '127.0.0.1:9199');
+
 async function client(email: string, password: string) {
     const app = initializeApp(firebaseConfig, `client-${clients.length}-${Date.now()}`);
     const auth = getAuth(app);
     const functions = getFunctions(app);
     const storage = getStorage(app);
     const firestore = getFirestore(app);
-    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-    connectFirestoreEmulator(firestore, '127.0.0.1', 8080);
-    connectFunctionsEmulator(functions, '127.0.0.1', 5001);
-    connectStorageEmulator(storage, '127.0.0.1', 9199);
+    connectAuthEmulator(auth, authEmulatorUrl, { disableWarnings: true });
+    connectFirestoreEmulator(firestore, firestoreEmulatorHost, firestoreEmulatorPort);
+    connectFunctionsEmulator(functions, functionsEmulatorHost, functionsEmulatorPort);
+    connectStorageEmulator(storage, storageEmulatorHost, storageEmulatorPort);
     const credential = await createUserWithEmailAndPassword(auth, email, password);
     clients.push({ app, auth, functions });
     return { app, auth, functions, storage, firestore, uid: credential.user.uid };
@@ -165,7 +174,7 @@ try {
     await assert.rejects(() => adminAuth.getUser(noEmailInternal.customerId), (error: any) => error?.code === 'auth/user-not-found');
     const privateDocumentBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
     const privateDocumentHash = createHash('sha256').update(privateDocumentBytes).digest('hex');
-    const uploadManualDocument = async () => fetch('http://127.0.0.1:5001/demo-briz-security/us-central1/uploadManualCustomerPrivateFile', {
+    const uploadManualDocument = async () => fetch(`http://${functionsEmulatorHost}:${functionsEmulatorPort}/demo-briz-security/us-central1/uploadManualCustomerPrivateFile`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${await unverifiedOperator.auth.currentUser!.getIdToken()}`,
@@ -187,7 +196,7 @@ try {
     const retryUploadResponse = await uploadManualDocument();
     assert.equal(retryUploadResponse.status, 200, 'Retrying an already attached identical file is idempotent.');
     assert.equal((await adminDb.collection('customerPrivateFileAudits').where('customerId', '==', noEmailInternal.customerId).get()).size, 1);
-    const unauthorizedUpload = await fetch('http://127.0.0.1:5001/demo-briz-security/us-central1/uploadManualCustomerPrivateFile', {
+    const unauthorizedUpload = await fetch(`http://${functionsEmulatorHost}:${functionsEmulatorPort}/demo-briz-security/us-central1/uploadManualCustomerPrivateFile`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${await unverifiedRider.auth.currentUser!.getIdToken()}`,
@@ -1088,9 +1097,9 @@ try {
     const otherBrowserAuth = getAuth(otherBrowserApp);
     const otherBrowserFunctions = getFunctions(otherBrowserApp);
     const otherBrowserStorage = getStorage(otherBrowserApp);
-    connectAuthEmulator(otherBrowserAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
-    connectFunctionsEmulator(otherBrowserFunctions, '127.0.0.1', 5001);
-    connectStorageEmulator(otherBrowserStorage, '127.0.0.1', 9199);
+    connectAuthEmulator(otherBrowserAuth, authEmulatorUrl, { disableWarnings: true });
+    connectFunctionsEmulator(otherBrowserFunctions, functionsEmulatorHost, functionsEmulatorPort);
+    connectStorageEmulator(otherBrowserStorage, storageEmulatorHost, storageEmulatorPort);
     const recoveryVerificationResult = await call<{ status: 'sent' | 'verified' }>(recoveryUser.functions, 'sendCustomerVerificationEmail', { language: 'en' });
     assert.equal(recoveryVerificationResult.status, 'sent');
     const recoveryEmailDocs = await adminDb.collection('_emulatorVerificationOutbox').where('to', '==', recoveryEmail).get();

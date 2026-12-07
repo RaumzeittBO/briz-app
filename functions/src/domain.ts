@@ -337,6 +337,26 @@ export function findComboComponentItem(
     return { item: undefined, isAliasMatch: false };
 }
 
+export function resizeComboDemand(snapshot: ComboDemandSnapshot, previousQuantity: number, quantity: number): Demand[] {
+    if (snapshot.version !== 1 || !Array.isArray(snapshot.units) || !snapshot.units.length
+        || !Number.isSafeInteger(previousQuantity) || previousQuantity < 1
+        || !Number.isSafeInteger(quantity) || quantity < 1) {
+        throw new Error('La composición registrada del combinado requiere revisión.');
+    }
+    const componentIds = new Set<string>();
+    return snapshot.units.map(unit => {
+        const perCombo = unit.quantity / previousQuantity;
+        const total = perCombo * quantity;
+        if (typeof unit.itemId !== 'string' || !unit.itemId || componentIds.has(unit.itemId)
+            || !Number.isSafeInteger(perCombo) || perCombo < 1 || !Number.isSafeInteger(total)
+            || (unit.wheelSize !== undefined && (typeof unit.wheelSize !== 'string' || !unit.wheelSize))) {
+            throw new Error('La composición registrada del combinado requiere revisión.');
+        }
+        componentIds.add(unit.itemId);
+        return { ...unit, quantity: total };
+    });
+}
+
 export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productId' | 'quantity' | 'selectedWheelSize' | 'componentSelections' | 'selectedAccessories' | 'comboDemandSnapshot'>, inventory: CatalogItem[], combos: Combo[]): Demand[] {
     if (rental.productId.startsWith('srv_')) return [];
     const qty = Math.floor(Number(rental.quantity));
@@ -347,7 +367,10 @@ export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productI
         const wheelSize = item?.hasWheelSizes ? rental.selectedWheelSize || item.wheelSizes?.[0]?.size : undefined;
         result.push({ itemId: rental.productId, ...(wheelSize ? { wheelSize } : {}), quantity: qty });
     } else if (rental.comboDemandSnapshot) {
-        result.push(...rental.comboDemandSnapshot.units);
+        if (rental.comboDemandSnapshot.productId !== rental.productId) {
+            throw new Error('El combinado no coincide con la composición registrada.');
+        }
+        result.push(...resizeComboDemand(rental.comboDemandSnapshot, qty, qty));
     } else {
         const combo = combos.find(candidate => candidate.id === rental.productId);
         if (!combo) return [];

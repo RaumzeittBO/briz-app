@@ -27,6 +27,7 @@ import {
     parseDateTime,
     parseDurationHours,
     rentalDemands,
+    resizeComboDemand,
     shippingFee,
     type CatalogItem,
     type Combo,
@@ -2653,16 +2654,21 @@ export const updateRentalGroup = onCall(callable(), async (request) => {
             };
             delete data.comboDemandSnapshot;
             if (combo) {
-                const samePhysicalLine = existing?.productId === line.productId
-                    && Number(existing.quantity) === line.quantity
-                    && (existing.selectedWheelSize || '') === (line.selectedWheelSize || '');
-                if (samePhysicalLine && existing?.componentSelections) data.componentSelections = existing.componentSelections;
-                if (samePhysicalLine && existing?.comboDemandSnapshot) {
-                    data.comboDemandSnapshot = existing.comboDemandSnapshot;
-                } else if (!samePhysicalLine) {
+                const sameProduct = existing?.productType === 'combo' && existing.productId === line.productId;
+                const sameWheel = sameProduct && (existing.selectedWheelSize || '') === (line.selectedWheelSize || '');
+                const sameQuantity = sameProduct && Number(existing.quantity) === line.quantity;
+                if (sameWheel && existing?.componentSelections) data.componentSelections = existing.componentSelections;
+                if (sameWheel && existing?.comboDemandSnapshot) {
+                    const snapshot = existing.comboDemandSnapshot;
+                    data.comboDemandSnapshot = sameQuantity ? snapshot : {
+                        ...snapshot, units: resizeComboDemand(snapshot, Number(existing.quantity), line.quantity),
+                    };
+                } else if (sameProduct && existing?.comboDemandSnapshot && !sameWheel) {
+                    throw new HttpsError('failed-precondition', 'Cambia el aro reemplazando la línea del combinado para validar la nueva composición.');
+                } else if (!(sameWheel && sameQuantity)) {
                     data.comboDemandSnapshot = {
                         version: 1, productId: line.productId, capturedAt: new Date().toISOString(),
-                        units: rentalLinesDemands([data], inventory, combos),
+                        units: rentalLinesDemands([{ ...data, selectedAccessories: [] }], inventory, combos),
                     };
                 }
             }

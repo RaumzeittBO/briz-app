@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { rentalDemands, type Combo, type RentalLike } from '../functions/src/domain';
+import { rentalDemands, resizeComboDemand, type Combo, type RentalLike } from '../functions/src/domain';
 import { getRentalInventoryDemands } from '../src/lib/rentalAvailability';
 
 const original = {
@@ -21,4 +21,10 @@ assert.deepEqual(rentalDemands(frozen, inventory as never, [revised]), [{ itemId
 assert.deepEqual(rentalDemands(frozen, inventory as never, []), committed);
 assert.deepEqual(rentalDemands(rental, inventory as never, [revised]), [{ itemId: 'chair', quantity: 1 }]);
 assert.deepEqual(getRentalInventoryDemands(frozen, [], []), committed);
+assert.deepEqual(resizeComboDemand(frozen.comboDemandSnapshot, 1, 2), [{ itemId: 'chair', quantity: 12 }]);
+assert.throws(() => resizeComboDemand(frozen.comboDemandSnapshot, 4, 1), /requiere revisión/);
+assert.throws(() => rentalDemands({ ...frozen, productId: 'different' }, [], []), /no coincide/);
+assert.throws(() => resizeComboDemand({
+    ...frozen.comboDemandSnapshot, units: [...committed, ...committed],
+}, 1, 1), /requiere revisión/);
 console.log('PASS snapshot survives catalog edits in web and Functions');
