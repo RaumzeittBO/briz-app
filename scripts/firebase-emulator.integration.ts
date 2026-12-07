@@ -346,6 +346,24 @@ try {
         ],
         pricePerHour: 30, price1Hour: 30, price24Hours: 90, pricePerDay: 90,
     });
+    const compositionId = 'composition-guard-fixture';
+    const initialComponents = [{ inventoryItemId: 'acc-emulator', quantity: 1, requiresWheelSize: false }];
+    const comboWrite = { id: compositionId, patch: { id: compositionId, active: true, components: initialComponents }, expected: {}, create: true };
+    await assert.rejects(call(userA.functions, 'saveComboComposition', {
+        ...comboWrite, patch: { ...comboWrite.patch, components: [{ ...initialComponents[0], quantity: 0.5 }] },
+    }), /entera positiva/);
+    await call(userA.functions, 'saveComboComposition', comboWrite);
+    const legacyRef = adminDb.doc('rentals/composition-guard-legacy');
+    await legacyRef.set({ productType: 'combo', productId: compositionId, status: 'confirmed', quantity: 1 });
+    const revisedComponents = [{ ...initialComponents[0], quantity: 3 }];
+    const compositionEdit = { id: compositionId, patch: { components: revisedComponents }, expected: { components: initialComponents } };
+    await assert.rejects(call(userA.functions, 'saveComboComposition', compositionEdit), /Confirma expresamente/);
+    await assert.rejects(call(userA.functions, 'saveComboComposition', { ...compositionEdit, acknowledgeUnusual: true }), /proyección verificable/);
+    await legacyRef.delete();
+    await call(userA.functions, 'saveComboComposition', { ...compositionEdit, acknowledgeUnusual: true });
+    assert.deepEqual((await adminDb.doc('combos/' + compositionId).get()).get('components'), revisedComponents);
+    await adminDb.doc('combos/' + compositionId).delete();
+    pass('Combo composition callable rejects invalid quantities and preserves unverified legacy commitments');
     const stockWindowDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 100 * 24 * 60 * 60 * 1000));
     const inventoryBeforeStockAdjustment = (await adminDb.collection('inventory').get()).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) as unknown as InventoryItem[];
     const combosBeforeStockAdjustment = (await adminDb.collection('combos').get()).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) as unknown as ComboProduct[];

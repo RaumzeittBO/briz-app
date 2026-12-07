@@ -334,7 +334,7 @@ try {
         await assertSucceeds(setDoc(doc(admin.firestore(), 'settings', 'rental_settings'), { hourlyRate: 35, testOnly: true }));
         await assertSucceeds(updateDoc(doc(manager.firestore(), 'inventory', 'bike-cbba'), { stock: 6 }));
         await assertFails(updateDoc(doc(manager.firestore(), 'inventory', 'bike-la-paz'), { stock: 6 }));
-        await assertSucceeds(setDoc(doc(manager.firestore(), 'combos', 'combo-cbba'), { id: 'combo-cbba', store: 'cochabamba', active: true }));
+        await assertFails(setDoc(doc(manager.firestore(), 'combos', 'combo-cbba'), { id: 'combo-cbba', store: 'cochabamba', active: true }));
         await assertFails(setDoc(doc(manager.firestore(), 'combos', 'combo-lpz'), { id: 'combo-lpz', store: 'lapaz', active: true }));
         await assertSucceeds(setDoc(doc(anonymous.firestore(), 'communityItems', 'community-public'), {
             id: 'community-public', name: 'Fictional visitor', message: 'Test entry', imageUrl: '', createdAt: new Date().toISOString(), status: 'pending',

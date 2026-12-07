@@ -31,7 +31,7 @@ import {
     verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import { auth, db, storage } from '../lib/firebase';
-import { runAdminRentalAction, updateRentalGroup, recordRentalPaymentMovement as recordRentalPaymentBackend, type RecordRentalPaymentMovementInput } from '../lib/backend';
+import { saveComboComposition, runAdminRentalAction, updateRentalGroup, recordRentalPaymentMovement as recordRentalPaymentBackend, type RecordRentalPaymentMovementInput } from '../lib/backend';
 import type { RentalPaymentMovement } from '../lib/rentalReportMoney';
 import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { cyclingRoutes as DEFAULT_ROUTES, type CyclingRoute } from '../data/mockData';
@@ -438,8 +438,8 @@ interface StoreContextType {
     deleteInventoryItem: (id: string) => Promise<void>;
 
     // Combo CRUD
-    addCombo: (combo: ComboProduct) => Promise<void>;
-    updateCombo: (id: string, combo: Partial<ComboProduct>, expected?: Partial<ComboProduct>) => Promise<void>;
+    addCombo: (combo: ComboProduct, acknowledgeUnusual?: boolean) => Promise<void>;
+    updateCombo: (id: string, combo: Partial<ComboProduct>, expected?: Partial<ComboProduct>, acknowledgeUnusual?: boolean) => Promise<void>;
     deleteCombo: (id: string) => Promise<void>;
 
     // Rental CRUD & Group Atomic Operations
@@ -1479,10 +1479,14 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
             : Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)));
     };
 
-    const addCombo = async (combo: ComboProduct) => {
-        await setDoc(doc(db, 'combos', combo.id), combo);
+    const addCombo = async (combo: ComboProduct, acknowledgeUnusual = false) => {
+        await saveComboComposition({ id: combo.id, patch: combo, expected: {}, create: true, acknowledgeUnusual });
     };
-    const updateCombo = async (id: string, updates: Partial<ComboProduct>, expected?: Partial<ComboProduct>) => {
+    const updateCombo = async (id: string, updates: Partial<ComboProduct>, expected?: Partial<ComboProduct>, acknowledgeUnusual = false) => {
+        if (['components', 'active', 'availableForRental', 'store'].some(key => Object.hasOwn(updates, key))) {
+            await saveComboComposition({ id, patch: updates, expected: expected || {}, acknowledgeUnusual });
+            return;
+        }
         const comboRef = doc(db, 'combos', id);
         await runTransaction(db, async transaction => {
             const snapshot = await transaction.get(comboRef);
@@ -1497,7 +1501,9 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
         });
     };
     const deleteCombo = async (id: string) => {
-        await deleteDoc(doc(db, 'combos', id));
+        const existing = combos.find(combo => combo.id === id);
+        if (!existing) throw new Error('El combinado ya no existe.');
+        await updateCombo(id, { active: false, availableForRental: false, availableForSale: false }, existing);
     };
 
     /** Server callable validates role, interval and inventory and commits group-wide confirmation. */

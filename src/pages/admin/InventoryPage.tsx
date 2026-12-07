@@ -490,6 +490,23 @@ export default function InventoryPage() {
         }
       }
     }
+    let acknowledgeUnusual = false;
+    if (modal.type === 'combo' && 'components' in editItem && (modal.mode === 'add'
+      || JSON.stringify(editItem.components) !== JSON.stringify((editBaseline as Partial<ComboProduct> | undefined)?.components))) {
+      const unusual = editItem.components.flatMap((part: ComboComponent) => {
+        const item = inventory.find(candidate => candidate.id === part.inventoryItemId);
+        if (!item) return [];
+        const stock = item.hasWheelSizes
+          ? (item.wheelSizes || []).reduce((sum, wheel) => sum + Number(wheel.stock || 0), 0)
+          : Number(item.stock || 0);
+        return part.quantity >= 3 || (stock > 1 && part.quantity === stock) || (stock > 0 && part.quantity > stock)
+          ? [item.name + ': ' + part.quantity + ' por alquiler, ' + stock + ' en existencias'] : [];
+      });
+      if (unusual.length) {
+        acknowledgeUnusual = window.confirm('Confirma las cantidades que se consumirán en cada alquiler. ' + unusual.join(' · '));
+        if (!acknowledgeUnusual) return;
+      }
+    }
     const draft = normalizeInventoryDraft(editItem);
     const fieldsToClear = modal.mode === 'edit'
       ? getInventoryContentFieldsToClear(editBaseline || {}, draft)
@@ -502,12 +519,12 @@ export default function InventoryPage() {
     setSavingDraft(true);
     try {
       if (modal.mode === 'add') {
-        if (modal.type === 'combo') await addCombo(draft);
+        if (modal.type === 'combo') await addCombo(draft, acknowledgeUnusual);
         else await addInventoryItem(draft);
       } else {
         const patch = createInventoryDraftPatch(editBaseline || {}, draft);
         if (Object.keys(patch).length > 0) {
-          if (modal.type === 'combo') await updateCombo(draft.id, patch, editBaseline);
+          if (modal.type === 'combo') await updateCombo(draft.id, patch, editBaseline, acknowledgeUnusual);
           else await updateInventoryItem(draft.id, patch, editBaseline);
         }
       }

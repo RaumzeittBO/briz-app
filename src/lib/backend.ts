@@ -246,3 +246,9 @@ export async function releaseUnlinkedMaintenanceStock(data: { itemId: string; wh
 export async function provisionAdminUser(data: { uid: string; role: string; store?: string; name?: string; active?: boolean }): Promise<void> {
     await httpsCallable(functions, 'provisionAdminUser')(data);
 }
+
+export async function saveComboComposition(input: {
+    id: string; patch: object; expected: object; create?: boolean; acknowledgeUnusual?: boolean;
+}) {
+    return httpsCallable(functions, 'saveComboComposition')(input);
+}
