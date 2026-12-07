@@ -480,6 +480,10 @@ try {
     assert.equal(comboResult.total, 30);
     const comboDoc = await adminDb.collection('rentals').where('reservationCode', '==', comboResult.reservationCode).get();
     assert.equal(comboDoc.size, 1, 'A combo without separately selected add-ons is stored as one rental line.');
+    assert.deepEqual(comboDoc.docs[0].get('comboDemandSnapshot.units'), [
+        { itemId: 'bike-emulator', wheelSize: '26', quantity: 1 },
+        { itemId: 'acc-emulator', quantity: 1 },
+    ]);
     assert.deepEqual(comboDoc.docs[0].data().componentSelections, [
         { inventoryItemId: 'bike-emulator', wheelSize: '26' }, { inventoryItemId: 'acc-emulator' },
     ]);
@@ -913,7 +917,8 @@ try {
     const doubleManualBooking = {
         ...manualBooking,
         adminCustomer: { id: userA.uid },
-        date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 5 * 24 * 60 * 60 * 1000)),
+        date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+        pickupTime: '10:00',
         idempotencyKey: `manual_race_${crypto.randomUUID()}`,
     };
     const doubleManualResults = await Promise.all([
