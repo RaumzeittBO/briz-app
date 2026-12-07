@@ -364,6 +364,59 @@ try {
     assert.deepEqual((await adminDb.doc('combos/' + compositionId).get()).get('components'), revisedComponents);
     await adminDb.doc('combos/' + compositionId).delete();
     pass('Combo composition callable rejects invalid quantities and preserves unverified legacy commitments');
+    for (const scenario of ['cancel', 'return', 'pending-confirm'] as const) {
+        const comboId = 'historical-combo-' + scenario;
+        const rentalId = 'historical-rental-' + scenario;
+        const groupId = 'historical-group-' + scenario;
+        const ids = ['bike', 'front', 'rear'].map(type => comboId + '-' + type);
+        const parts = ids.map((inventoryItemId, index) => ({ inventoryItemId, quantity: 6, requiresWheelSize: index === 0 }));
+        const stock = scenario === 'pending-confirm' ? 8 : 2;
+        for (const [index, id] of ids.entries()) {
+            await adminDb.doc('inventory/' + id).set({
+                name: id, active: true, itemType: index === 0 ? 'bike' : 'accessory',
+                hasWheelSizes: index === 0,
+                ...(index === 0 ? { wheelSizes: [{ size: '26', stock }, { size: '27', stock: 10 }] } : { stock }),
+            });
+        }
+        await adminDb.doc('combos/' + comboId).set({ id: comboId, active: true, components: parts });
+        const legacy = adminDb.doc('rentals/' + rentalId);
+        const status = scenario === 'pending-confirm' ? 'pending' : 'confirmed';
+        const startTimestamp = Date.now() + 86400000;
+        const endTimestamp = startTimestamp + 3600000;
+        await legacy.set({
+            id: rentalId, productId: comboId, productType: 'combo', quantity: 1,
+            availabilityGroupId: groupId, status, stockDeducted: status === 'confirmed',
+            startTimestamp, endTimestamp, componentSelections: [{ inventoryItemId: ids[0], wheelSize: '26' }],
+            total: 40, amountPaid: 0,
+        });
+        const slots = adminDb.collection('rentals_busy_slots').where('availabilityGroupId', '==', groupId);
+        for (let attempt = 0; attempt < 50 && (await slots.get()).size !== 3; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        assert.equal((await slots.get()).size, 3);
+        await call(userA.functions, 'saveComboComposition', {
+            id: comboId, patch: { components: parts.map(part => ({ ...part, quantity: 1 })) },
+            expected: { components: parts },
+        });
+        assert.deepEqual((await legacy.get()).get('comboDemandSnapshot.units'), [
+            { itemId: ids[0], quantity: 6, wheelSize: '26' },
+            { itemId: ids[1], quantity: 6 }, { itemId: ids[2], quantity: 6 },
+        ]);
+        assert.equal((await legacy.get()).get('total'), 40);
+        assert.equal((await legacy.get()).get('amountPaid'), 0);
+        const action = (action: string) => call(userA.functions, 'adminRentalAction', { action, rentalIds: [rentalId], damagedUnits: 0 });
+        if (scenario === 'pending-confirm') await action('confirm');
+        if (scenario === 'return') {
+            await action('deliver');
+            await action('return');
+        } else await action('cancel');
+        for (const [index, id] of ids.entries()) {
+            const item = await adminDb.doc('inventory/' + id).get();
+            assert.equal(index === 0 ? item.get('wheelSizes')[0].stock : item.get('stock'), 8);
+            if (index === 0) assert.equal(item.get('wheelSizes')[1].stock, 10);
+        }
+    }
+    pass('Historical combo composition preserves six units through confirmation, cancellation and return');
     const stockWindowDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date(Date.now() + 100 * 24 * 60 * 60 * 1000));
     const inventoryBeforeStockAdjustment = (await adminDb.collection('inventory').get()).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) as unknown as InventoryItem[];
     const combosBeforeStockAdjustment = (await adminDb.collection('combos').get()).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) as unknown as ComboProduct[];
