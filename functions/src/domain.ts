@@ -82,7 +82,15 @@ export interface Demand {
     quantity: number;
 }
 
+export interface ComboDemandSnapshot {
+    productId: string;
+    version: 1;
+    capturedAt: string;
+    units: Demand[];
+}
+
 export interface RentalLike {
+    comboDemandSnapshot?: ComboDemandSnapshot;
     productType: 'single' | 'combo';
     productId: string;
     quantity: number;
@@ -329,7 +337,7 @@ export function findComboComponentItem(
     return { item: undefined, isAliasMatch: false };
 }
 
-export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productId' | 'quantity' | 'selectedWheelSize' | 'componentSelections' | 'selectedAccessories'>, inventory: CatalogItem[], combos: Combo[]): Demand[] {
+export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productId' | 'quantity' | 'selectedWheelSize' | 'componentSelections' | 'selectedAccessories' | 'comboDemandSnapshot'>, inventory: CatalogItem[], combos: Combo[]): Demand[] {
     if (rental.productId.startsWith('srv_')) return [];
     const qty = Math.floor(Number(rental.quantity));
     if (!Number.isFinite(qty) || qty <= 0) return [];
@@ -338,6 +346,8 @@ export function rentalDemands(rental: Pick<RentalLike, 'productType' | 'productI
         const item = inventory.find(candidate => candidate.id === rental.productId);
         const wheelSize = item?.hasWheelSizes ? rental.selectedWheelSize || item.wheelSizes?.[0]?.size : undefined;
         result.push({ itemId: rental.productId, ...(wheelSize ? { wheelSize } : {}), quantity: qty });
+    } else if (rental.comboDemandSnapshot) {
+        result.push(...rental.comboDemandSnapshot.units);
     } else {
         const combo = combos.find(candidate => candidate.id === rental.productId);
         if (!combo) return [];

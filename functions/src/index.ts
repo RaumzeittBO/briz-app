@@ -263,6 +263,7 @@ function normalizeLegacyRental(doc: QueryDocumentSnapshot<DocumentData>): Rental
         productId: value.productId,
         quantity: Number(value.quantity) || 0,
         selectedWheelSize: typeof value.selectedWheelSize === 'string' ? value.selectedWheelSize : undefined,
+        comboDemandSnapshot: value.comboDemandSnapshot,
         componentSelections: Array.isArray(value.componentSelections) ? value.componentSelections : undefined,
         selectedAccessories: Array.isArray(value.selectedAccessories) ? value.selectedAccessories : undefined,
         status: String(value.status),
@@ -1329,8 +1330,10 @@ export const createRentalGroup = onCall(callable(), async (request) => {
                 ...(line.wheelSize ? { selectedWheelSize: line.wheelSize } : {}),
                 ...(componentSelections ? { componentSelections } : {}),
             };
-            requestedDemands.push(...rentalDemands({ ...rental, selectedAccessories: [] }, inventory, combos));
-            rentalLines.push({ ...rental, productName: product!.name, productNameSnapshot: product!.name, total: lineTotal });
+            const units = rentalDemands(rental, inventory, combos);
+            requestedDemands.push(...units);
+            const comboDemandSnapshot = combo ? { version: 1, productId: line.productId, capturedAt: new Date().toISOString(), units } : undefined;
+            rentalLines.push({ ...rental, ...(comboDemandSnapshot ? { comboDemandSnapshot } : {}), productName: product!.name, productNameSnapshot: product!.name, total: lineTotal });
             subtotal += lineTotal;
             if (line.productType === 'combo' || inventoryById.get(line.productId)?.itemType === 'bike') bikes += line.quantity;
         }
@@ -1708,6 +1711,7 @@ function rentalLinesDemands(rows: DocumentData[], inventory: CatalogItem[], comb
     return aggregateDemands(rows.flatMap((row) => rentalDemands({
         productType: row.productType === 'combo' ? 'combo' : 'single', productId: String(row.productId || ''),
         quantity: Number(row.quantity) || 0, selectedWheelSize: row.selectedWheelSize,
+        comboDemandSnapshot: row.comboDemandSnapshot,
         componentSelections: Array.isArray(row.componentSelections) ? row.componentSelections : undefined,
         selectedAccessories: Array.isArray(row.selectedAccessories) ? row.selectedAccessories : undefined,
     }, inventory, combos)));
@@ -1717,7 +1721,7 @@ function assertComboSelections(rows: DocumentData[], inventory: CatalogItem[], c
     const inventoryById = new Map(inventory.map((item) => [item.id, item]));
     const combosById = new Map(combos.map((combo) => [combo.id, combo]));
     for (const row of rows) {
-        if (row.productType !== 'combo') continue;
+        if (row.productType !== 'combo' || row.comboDemandSnapshot) continue;
         const combo = combosById.get(String(row.productId));
         if (!combo) throw new HttpsError('failed-precondition', `No se puede validar el combo histórico ${String(row.productName || row.productId)}.`);
         for (const component of combo.components) {
@@ -2647,6 +2651,21 @@ export const updateRentalGroup = onCall(callable(), async (request) => {
                 mapsLink: cleanString(request.data.mapsLink, 500), notes: cleanString(request.data.notes, 1000),
                 updatedAt: new Date().toISOString(), lastUpdatedBy: uid,
             };
+            delete data.comboDemandSnapshot;
+            if (combo) {
+                const samePhysicalLine = existing?.productId === line.productId
+                    && Number(existing.quantity) === line.quantity
+                    && (existing.selectedWheelSize || '') === (line.selectedWheelSize || '');
+                if (samePhysicalLine && existing?.componentSelections) data.componentSelections = existing.componentSelections;
+                if (samePhysicalLine && existing?.comboDemandSnapshot) {
+                    data.comboDemandSnapshot = existing.comboDemandSnapshot;
+                } else if (!samePhysicalLine) {
+                    data.comboDemandSnapshot = {
+                        version: 1, productId: line.productId, capturedAt: new Date().toISOString(),
+                        units: rentalLinesDemands([data], inventory, combos),
+                    };
+                }
+            }
             nextRows.push({ ref: db.doc(`rentals/${data.id}`), data });
         }
         const bikeCount = nextRows.reduce((sum, { data }) => {

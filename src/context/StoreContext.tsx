@@ -212,6 +212,7 @@ export interface Rental {
     productNameSnapshot?: string;
 
     selectedWheelSize?: string;
+    comboDemandSnapshot?: import('../../functions/src/domain').ComboDemandSnapshot;
     componentSelections?: ComponentSelection[];
 
     quantity: number;
@@ -1227,6 +1228,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                     productId: String(data.productId || ''),
                     quantity: Number(data.quantity) || 0,
                     ...(typeof data.selectedWheelSize === 'string' ? { selectedWheelSize: data.selectedWheelSize } : {}),
+                    comboDemandSnapshot: data.comboDemandSnapshot,
                     ...(Array.isArray(data.componentSelections) ? { componentSelections: data.componentSelections } : {}),
                 };
                 return getRentalInventoryDemands(rental, currentInventory, combos)
@@ -1238,6 +1240,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                     productType: rentalData.productType === 'combo' ? 'combo' : 'single',
                     productId: String(rentalData.productId || ''), quantity: Number(rentalData.quantity) || 0,
                     ...(typeof rentalData.selectedWheelSize === 'string' ? { selectedWheelSize: rentalData.selectedWheelSize } : {}),
+                    comboDemandSnapshot: rentalData.comboDemandSnapshot,
                     ...(Array.isArray(rentalData.componentSelections) ? { componentSelections: rentalData.componentSelections } : {}),
                 }, currentInventory, combos).find(demand => demand.itemId === id && removalSizes.includes(String(demand.wheelSize || '')))?.wheelSize;
                 throw new Error(`No puedes eliminar el aro ${wheelSize || ''}: tiene una reserva o alquiler activo (${String(rentalData.reservationCode || activeRental.id)}).`);

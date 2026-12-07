@@ -1230,6 +1230,11 @@ export default function InventoryPage() {
                               <span className="block text-center text-[9px] font-black text-white/55 uppercase">Unidades por combo</span>
                               <Input aria-label={`Cantidad componente ${idx + 1}`} type="number" min={1} value={toEditableNumber(comp.quantity)} onChange={e=>updateComponent(idx,{quantity:e.target.value === '' ? '' as any : Number(e.target.value)})} className="h-10 w-full min-w-0 rounded-xl border-white/10 bg-black/20 px-2 text-center font-black text-brand-yellow" />
                             </label>
+                            {selectedItem && <p className="col-span-full text-xs text-white/70">
+                              Existencias registradas: {selectedItem.hasWheelSizes
+                                ? (selectedItem.wheelSizes || []).reduce((sum, wheel) => sum + Number(wheel.stock || 0), 0)
+                                : Number(selectedItem.stock || 0)}. Cada alquiler utiliza {comp.quantity || '—'}.
+                            </p>}
                             {selectedItem?.hasWheelSizes && <span className="min-w-0 text-xs text-brand-yellow">
                               Aros del producto: {selectedItem.wheelSizes?.map(wheel => wheel.size).join(', ') || 'sin configurar'}. Se elige al alquilar.
                             </span>}
