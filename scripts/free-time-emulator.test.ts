@@ -280,8 +280,20 @@ try {
   assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [2, 0]);
   const remaining = await Promise.all(group.sessionIds.slice(1).map(id => adminDb.doc('rentals/' + id).get()));
   assert.ok(remaining.every(row => row.get('reservationCode') === group.reservationCode && row.get('status') === 'delivered'));
+  const firstGroupPayment = { rentalIds: [group.sessionIds[0]], type: 'receipt', method: 'Efectivo', amount: 10,
+    actualAt: new Date().toISOString(), idempotencyKey: 'ft_' + unique() };
+  await call('recordRentalPaymentMovement', firstGroupPayment);
+  await call('recordRentalPaymentMovement', firstGroupPayment);
+  assert.equal((await adminDb.doc('rentals/' + group.sessionIds[0]).get()).get('paymentStatus'), 'unpaid');
   for (const row of remaining) await call('finishFreeTimeRental', { sessionId: row.id, idempotencyKey: 'ft_' + unique(), damaged: false });
   assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [3, 1]);
+  await call('recordRentalPaymentMovement', {
+    ...firstGroupPayment, rentalIds: [group.sessionIds[2]], method: 'QR', confirmedReceived: true, amount: 95, idempotencyKey: 'ft_' + unique(),
+  });
+  const paidRows = await Promise.all(group.sessionIds.map(id => adminDb.doc('rentals/' + id).get()));
+  assert.equal(paidRows.reduce((sum, row) => sum + Number(row.get('amountPaid')), 0), 105);
+  assert.ok(paidRows.every(row => row.get('paymentStatus') === 'paid'));
+  assert.equal((await adminDb.collection('rentalPaymentMovements').where('reservationCode', '==', group.reservationCode).get()).size, 2);
   report('Tiempo Libre grupal: inicio atómico, dos aros, reintentos y devolución parcial sin duplicar stock');
 
   await seedBike('ft-reserved-bike', 1);

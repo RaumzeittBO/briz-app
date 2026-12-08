@@ -665,11 +665,11 @@ export default function AdminRentalsPage() {
         sessionStorage.removeItem(storageKey);
         const settledGroup: GroupedRental = {
           ...group,
-          total: Number(result.total) || 0,
-          returnedAt: result.closedAt || undefined,
-          status: 'returned',
-          items: [{
-            ...row,
+          total: group.total - (row.total || 0) + (Number(result.total) || 0),
+          returnedAt: delivered.length === 1 ? result.closedAt || undefined : undefined,
+          status: delivered.length === 1 ? 'returned' : group.status,
+          items: group.items.map(item => item.id === row.id ? {
+            ...item,
             status: 'returned',
             total: Number(result.total) || 0,
             returnedAt: result.closedAt || undefined,
@@ -677,14 +677,15 @@ export default function AdminRentalsPage() {
             freeTimeElapsedMilliseconds: result.elapsedMilliseconds,
             freeTimeElapsedSeconds: result.elapsedSeconds,
             freeTimePricing: result.pricing,
-          }],
+            freeTimeState: 'closed',
+          } : item),
         };
         setReturnModalGroup(null);
         alert(`Devolución registrada por el servidor. Tiempo real: ${formatElapsedHms(result.elapsedMilliseconds)}. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
         if ((Number(result.total) || 0) > 0) {
           openPaymentDialog(settledGroup);
           setPaymentAmount(String(Number(result.total).toFixed(2)));
-        } else setFreeTimeReceiptGroup(settledGroup);
+        } else if (group.items.length === 1) setFreeTimeReceiptGroup(settledGroup);
         return true;
       } catch (error) {
         alert(`Error al finalizar Tiempo Libre: ${error instanceof Error ? error.message : 'Puedes reintentar sin duplicar la devolución.'}`);
@@ -757,8 +758,11 @@ export default function AdminRentalsPage() {
     try {
       let movementRecorded: { movementId: string } | null = null;
       const completed = await runExclusiveAction(group.id, 'payment', async () => {
+        const payable = group.freeTimeMode && group.items.find(item =>
+          item.freeTimeState === 'closed' && Number(item.total) > 0
+          && ['settled', 'excess_review'].includes(String(item.freeTimePricing?.status || '')));
         const paymentInput = {
-          rentalIds: group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
+          rentalIds: payable ? [payable.id] : group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
           actualAt: new Date().toISOString(), idempotencyKey: paymentIdempotencyKeyRef.current,
           ...(paymentReference ? { referenceMovementId: paymentReference } : {}), ...(paymentReason.trim() ? { reason: paymentReason.trim() } : {}),
           ...(paymentType === 'receipt' && paymentMethod !== 'Efectivo' ? { confirmedReceived: paymentConfirmed } : {}),
@@ -781,7 +785,7 @@ export default function AdminRentalsPage() {
         ...(paymentReference ? { referenceMovementId: paymentReference } : {}),
       }]);
       setPaymentModalGroup(null);
-      if (group.freeTimeMode && paymentType === 'receipt') {
+      if (group.freeTimeMode && group.items.length === 1 && paymentType === 'receipt') {
         const paidAfter = Math.round(((Number(group.items[0]?.amountPaid) || 0) + Number(paymentAmount)) * 100) / 100;
         const excessPending = (group.items[0]?.freeTimePricing?.status === 'excess_review');
         setFreeTimeReceiptGroup({

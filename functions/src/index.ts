@@ -2001,7 +2001,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
             if (!item.hasWheelSizes && input.wheelSize) throw new HttpsError('invalid-argument', 'Esta bicicleta no utiliza stock separado por aro.');
             const pendingQuantity = pending.filter(part => resourceKey(part) === resourceKey(input)).reduce((sum, part) => sum + part.quantity, 0);
             if (stockFor(item, input.wheelSize) - input.quantity < pendingQuantity) {
-                throw new HttpsError('failed-precondition', 'No hay stock suficiente para iniciar el grupo y conservar las reservas existentes.');
+                throw new HttpsError('failed-precondition', 'No hay stock suficiente para iniciar el grupo sin afectar una reserva existente.');
             }
             stockChanges.set(item.id, alterStock(item, input.wheelSize, -input.quantity));
         }
