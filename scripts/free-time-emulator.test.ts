@@ -266,7 +266,9 @@ try {
   await seedBike('ft-group-bike', 0, 'Cochabamba', [{ size: '26', stock: 3 }, { size: '27', stock: 1 }]);
   await adminDb.doc('inventory/ft-group-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
   const bikes = [{ itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '27' }];
-  const groupInput = { idempotencyKey: 'ft_' + unique(), store: 'Cochabamba', quickPhone: '+59170000612', bikes };
+  const groupInput = { idempotencyKey: 'ft_' + unique(), store: 'Cochabamba', quickPhone: '+59170000612', bikes, unitCustody: [
+    { type: 'physical', note: 'Sobre A' }, { type: 'physical', note: 'Sobre B' }, { type: 'exception', note: 'Autorizado en mostrador' },
+  ] };
   const group = await call<{ sessionIds: string[]; reservationCode: string }>('startFreeTimeRental', groupInput);
   assert.equal(group.sessionIds.length, 3);
   const retryGroup = await call<typeof group>('startFreeTimeRental', groupInput);
@@ -275,12 +277,15 @@ try {
   assert.deepEqual(beforeFailedGroup.get('wheelSizes').map(wheel => wheel.stock), [1, 0]);
   await assert.rejects(() => call('startFreeTimeRental', { ...groupInput, idempotencyKey: 'ft_' + unique() }), /stock/i);
   assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [1, 0]);
-  const partialFinish = { sessionId: group.sessionIds[0], idempotencyKey: 'ft_' + unique(), damaged: false };
+  const partialFinish = { sessionId: group.sessionIds[0], idempotencyKey: 'ft_' + unique(), damaged: false, documentReturned: true };
   await call('finishFreeTimeRental', partialFinish);
   await call('finishFreeTimeRental', partialFinish);
   assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [2, 0]);
   const remaining = await Promise.all(group.sessionIds.slice(1).map(id => adminDb.doc('rentals/' + id).get()));
   assert.ok(remaining.every(row => row.get('reservationCode') === group.reservationCode && row.get('status') === 'delivered'));
+  assert.equal((await adminDb.doc('rentals/' + group.sessionIds[0]).get()).get('documentCustodyStatus'), 'returned');
+  assert.equal(remaining[0].get('documentCustodyStatus'), 'held');
+  assert.equal(remaining[1].get('documentCustodyStatus'), 'exception');
   const firstGroupPayment = { rentalIds: [group.sessionIds[0]], type: 'receipt', method: 'Efectivo', amount: 10,
     actualAt: new Date().toISOString(), idempotencyKey: 'ft_' + unique() };
   await call('recordRentalPaymentMovement', firstGroupPayment);
@@ -540,6 +545,7 @@ try {
     await page.getByRole('button', { name: 'Registrar ficha' }).click();
     const customerLinkDialog = page.getByRole('dialog').filter({ hasText: `Completar cliente · ${integratedRental.get('reservationCode')}` });
     await customerLinkDialog.waitFor({ state: 'hidden', timeout: 30_000 });
+    await page.getByText('Walk-in Emulator', { exact: true }).waitFor({ state: 'visible', timeout: 20_000 });
     const linkedFirestoreDoc = await adminDb.doc(`rentals/${integratedRental.id}`).get();
     assert.equal(linkedFirestoreDoc.get('status'), 'delivered');
     assert.equal(linkedFirestoreDoc.get('customerPending'), false);
@@ -571,6 +577,31 @@ try {
     assert.equal(integratedDoc.get('paymentStatus'), 'unpaid');
     assert.equal(integratedDoc.get('customerPending'), false);
     assert.ok(integratedDoc.get('customerId'));
+    await seedBike('ft-group-visual', 2);
+    await adminDb.doc('inventory/ft-group-visual').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
+    const visualGroup = await call<{ sessionIds: string[]; reservationCode: string }>('startFreeTimeRental', {
+      idempotencyKey: 'ft_' + unique(), store: 'Cochabamba', quickPhone: '+59170000613',
+      bikes: [{ itemId: 'ft-group-visual' }, { itemId: 'ft-group-visual' }],
+      unitCustody: [{ type: 'physical', note: 'Sobre A' }, { type: 'physical', note: 'Sobre B' }],
+    });
+    await page.reload();
+    await page.getByPlaceholder('Buscar por cliente, código...').fill(visualGroup.reservationCode);
+    const groupDetails = page.getByRole('button', { name: 'Ver detalles de ' + visualGroup.reservationCode });
+    const groupRow = groupDetails.locator('xpath=..').locator('xpath=..');
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await groupRow.getByRole('button', { name: 'Devolver' }).click();
+      const dialog = page.getByRole('dialog');
+      assert.equal(await dialog.getByRole('radio').count(), 2);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
+      if (width === 390) await page.keyboard.press('Escape');
+    }
+    await page.getByRole('dialog').getByRole('radio').nth(1).check();
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirmar Devolución y Cerrar' }).click();
+    await page.getByRole('dialog').filter({hasText: 'Movimiento de caja'}).waitFor({state: 'visible'});
+    const visualRows = await Promise.all(visualGroup.sessionIds.map(id => adminDb.doc('rentals/' + id).get()));
+    assert.deepEqual(visualRows.map(row => row.get('status')), ['delivered', 'returned']);
+    report('Playwright grupo Tiempo Libre: selección independiente y devolución parcial en móvil y escritorio');
     report('Playwright Nuevo Alquiler → Tiempo Libre → teléfono/custodia → devolución/liquidación → QR → comprobante');
     report('Responsive Playwright 390x844 and 1280x900: inicio, cronómetro, devolución, abono QR y saldo verificados');
   } finally {

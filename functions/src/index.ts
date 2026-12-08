@@ -1088,6 +1088,11 @@ export const createRentalGroup = onCall(callable(), async (request) => {
     const manualDocumentCustodyType = requestedCustodyType === 'physical' || requestedCustodyType === 'digital' || requestedCustodyType === 'pending'
         ? requestedCustodyType : 'pending';
     const manualDocumentCustodyNote = adminManual ? cleanString(request.data.adminDocumentCustodyNote, 240) : '';
+    const unitCustody = immediateManualEntry && request.data.adminUnitCustody !== undefined
+        ? parseUnitCustody(request.data.adminUnitCustody) : null;
+    if (unitCustody?.some(doc => doc.type === 'digital') && requestedCustodyType !== 'digital') {
+        throw new HttpsError('invalid-argument', 'Vincula la identificación privada del cliente antes de indicar custodia digital.');
+    }
     if (adminManual && !manualInput && !manualCustomerPending) throw new HttpsError('invalid-argument', 'Selecciona un cliente o registra el alquiler como cliente pendiente.');
     if (adminManual && manualInput && manualCustomerPending) throw new HttpsError('invalid-argument', 'La solicitud no puede asociar un cliente y quedar pendiente a la vez.');
     const newManualCustomer = Boolean(manualInput && !cleanString(manualInput.id, 120));
@@ -1124,6 +1129,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         adminManual,
         manualCustomerPending,
         manualImmediateWalkIn,
+        ...(unitCustody ? { unitCustody } : {}),
         manualQuickPhone,
         manualQuickName,
         manualDocumentCustodyType,
@@ -1442,6 +1448,12 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             const unitDemand = resizeComboDemand(snapshot, quantity, 1);
             return units.map(unit => ({ ...unit, comboDemandSnapshot: { ...snapshot, units: unitDemand } }));
         }) : rentalLines;
+        const isBikeLine = (line: Record<string, unknown>) => line.productType === 'combo'
+            || inventoryById.get(String(line.productId))?.itemType === 'bike';
+        if (unitCustody && unitCustody.length !== storedLines.filter(isBikeLine).length) {
+            throw new HttpsError('invalid-argument', 'La custodia debe corresponder a cada bicicleta del grupo.');
+        }
+        let custodyIndex = 0;
         const groupDocs = storedLines.map((line, index) => {
             const id = `${reservationCode}_${String(index + 1).padStart(2, '0')}`;
             const product = line.productType === 'combo' ? comboById.get(String(line.productId)) : inventoryById.get(String(line.productId));
@@ -1451,6 +1463,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
                 reservationCode,
                 availabilityGroupId,
                 ...customerFields,
+                ...(unitCustody ? custodyFields(isBikeLine(line) ? unitCustody[custodyIndex++] : { type: 'pending', note: '' }) : {}),
                 ...line,
                 productName: String(line.productName || ''),
                 productNameSnapshot: String(line.productNameSnapshot || ''),
@@ -1868,6 +1881,31 @@ type FreeTimeStartInput = {
     documentCustodyNote?: string;
 };
 
+type UnitCustody = { type: 'physical' | 'digital' | 'pending' | 'exception'; note: string };
+
+function parseUnitCustody(value: unknown): UnitCustody[] {
+    if (!Array.isArray(value) || !value.length || value.length > 100) {
+        throw new HttpsError('invalid-argument', 'Registra una referencia de custodia por bicicleta.');
+    }
+    return value.map(entry => {
+        if (!exactObject(entry) || !['physical', 'digital', 'pending', 'exception'].includes(String(entry.type))
+            || typeof entry.note !== 'string' || entry.note.length > 100 || /\d{5,}/.test(entry.note)
+            || (entry.type === 'exception' && !entry.note.trim())) {
+            throw new HttpsError('invalid-argument', 'Indica una referencia breve sin números de documento y explica cada excepción.');
+        }
+        return { type: entry.type as UnitCustody['type'], note: entry.note.trim() };
+    });
+}
+
+function custodyFields(doc: UnitCustody) {
+    return {
+        documentCustodyType: doc.type,
+        documentCustodyStatus: doc.type === 'physical' ? 'held' : doc.type === 'digital' ? 'verified'
+            : doc.type === 'exception' ? 'exception' : 'pending',
+        documentCustodyNote: doc.note,
+    };
+}
+
 function validateFreeTimeStart(data: unknown): FreeTimeStartInput {
     const allowed = new Set(['idempotencyKey', 'itemId', 'store', 'wheelSize', 'customerId', 'quickPhone', 'customerName', 'documentCustodyType', 'documentCustodyNote']);
     if (!exactObject(data) || Object.keys(data).some((key) => !allowed.has(key))) throw new HttpsError('invalid-argument', 'Los datos de inicio no son válidos.');
@@ -1943,7 +1981,8 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
     requireFreeTimeRuntime();
     const { uid } = requireAuth(request);
     if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Inicio de Tiempo Libre inválido.');
-    const { bikes, ...raw } = request.data;
+    const { bikes, unitCustody: rawCustody, ...raw } = request.data;
+    const custody = rawCustody === undefined ? null : parseUnitCustody(rawCustody);
     if (bikes !== undefined && !Array.isArray(bikes)) throw new HttpsError('invalid-argument', 'Selecciona bicicletas válidas.');
     const requested: unknown[] = Array.isArray(bikes) ? bikes : [raw];
     if (!requested.length || requested.length > 20) throw new HttpsError('invalid-argument', 'Selecciona entre una y veinte bicicletas.');
@@ -1952,13 +1991,16 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
         return validateFreeTimeStart({ ...raw, itemId: bike.itemId, wheelSize: bike.wheelSize });
     });
     const input = inputs[0];
+    if (custody && (custody.length !== inputs.length || (custody.some(doc => doc.type === 'digital') && input.documentCustodyType !== 'digital'))) {
+        throw new HttpsError('invalid-argument', 'La custodia debe corresponder a las bicicletas y a la identificación privada del cliente.');
+    }
     const demands = aggregateDemands(inputs.map(bike => ({ itemId: bike.itemId, wheelSize: bike.wheelSize, quantity: 1 })));
     const roleRef = db.doc(`adminUsers/${uid}`);
     const customerRef = input.customerId ? db.doc(`customers/${input.customerId}`) : null;
     const requestRef = db.doc(`_freeTimeRequests/${digest(`${uid}:${input.idempotencyKey}`)}`);
     const rentalRefs = inputs.map(() => db.collection('rentals').doc());
     const lockRefs = demands.map(demand => db.doc('_availabilityLocks/' + resourceKey(demand)));
-    const requestFingerprint = digest(JSON.stringify(inputs));
+    const requestFingerprint = digest(JSON.stringify(custody ? { inputs, custody } : inputs));
 
     return db.runTransaction(async (tx) => {
         const [roleSnap, requestSnap, rentalsSnap, inventorySnap, combosSnap, lockSnaps, customerSnap] = await Promise.all([
@@ -1971,7 +2013,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
         requireRentalAdmin(role);
         if (role?.role === 'manager' && role.store !== 'all' && role.store !== input.store) throw new HttpsError('permission-denied', 'No tienes acceso a esa sucursal.');
         if (requestSnap.exists) {
-            if (requestSnap.get('requestFingerprint') !== requestFingerprint && !(inputs.length === 1 &&
+            if (requestSnap.get('requestFingerprint') !== requestFingerprint && !(!custody && inputs.length === 1 &&
                 requestSnap.get('requestFingerprint') === digest(JSON.stringify({ itemId: input.itemId, store: input.store, wheelSize: input.wheelSize || '', customerId: input.customerId || '', quickPhone: input.quickPhone || '', customerName: input.customerName || '', documentCustodyType: input.documentCustodyType, documentCustodyNote: input.documentCustodyNote || '' })))) throw new HttpsError('already-exists', 'La clave de inicio ya se utilizó con otra bicicleta o cliente.');
             return { sessionId: String(requestSnap.get('sessionId')), reservationCode: String(requestSnap.get('reservationCode')), sessionIds: requestSnap.get('sessionIds') || [String(requestSnap.get('sessionId'))], duplicate: true };
         }
@@ -2036,6 +2078,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
                 documentCustodyType: input.documentCustodyType,
                 documentCustodyStatus: input.documentCustodyType === 'physical' ? 'held' : input.documentCustodyType === 'digital' ? 'verified' : 'pending',
                 ...(input.documentCustodyNote ? { documentCustodyNote: input.documentCustodyNote } : {}),
+                ...(custody ? custodyFields(custody[index]) : {}),
                 freeTimePricing: {
                     status: hourlyRateSnapshot ? 'awaiting_return' : 'rate_unavailable', currency: 'BOB',
                     ...(hourlyRateSnapshot ? { hourlyRateSnapshot } : {}),
@@ -2050,7 +2093,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
                 store: input.store, total: 0, amountPaid: 0, paymentStatus: 'unpaid', paymentMethod: 'Sin especificar',
                 notes: 'Tiempo Libre — sesión operativa sin liquidación monetaria en esta fase.',
                 createdAt: startedAt, createdDate: startedAt, updatedAt: startedAt, lastUpdatedBy: uid,
-                auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt, documentCustodyType: input.documentCustodyType }],
+                auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt, documentCustodyType: custody?.[index]?.type || input.documentCustodyType }],
             };
             tx.create(rentalRef, rental);
             tx.create(auditRef, { sessionId: rentalRef.id, action: 'start', actorUid: uid, store: input.store, at: now, itemId: input.itemId, wheelSize: input.wheelSize || null });

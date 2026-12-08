@@ -401,6 +401,7 @@ export default function AdminRentalsPage() {
   const [isFreeTime, setIsFreeTime] = useState(false);
   const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('pendiente');
   const [newRentalDocumentCustody, setNewRentalDocumentCustody] = useState('');
+  const [unitDocuments, setUnitDocuments] = useState<Record<string, { type: 'physical' | 'digital' | 'pending' | 'exception'; note: string }>>({});
   const [newRentalQuickPhone, setNewRentalQuickPhone] = useState('');
   const [newRentalQuickName, setNewRentalQuickName] = useState('');
   const [newRentalStore, setNewRentalStore] = useState('');
@@ -595,7 +596,7 @@ export default function AdminRentalsPage() {
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
     setReturnExtraHoursFee(0);
     setReturnDamageFee(0);
-    setReturnPhysicalDocReturned(group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
+    setReturnPhysicalDocReturned(group.items.length === 1 && group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
 
     const totalPaid = group.items.reduce((sum, item) => sum + (item.amountPaid || (item.paymentStatus === 'paid' ? item.total : 0)), 0);
     const pendingBalance = Math.max(0, group.total - totalPaid);
@@ -621,7 +622,7 @@ export default function AdminRentalsPage() {
       return false;
     }
     if (!group.freeTimeMode && !window.confirm('¿Registrar la devolución de ' + ids.length + ' línea(s)?')) return false;
-    const hasPhysicalDocument = group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType);
+    const hasPhysicalDocument = delivered.some(item => ids.includes(item.id) && (item.documentCustodyType === 'physical' || !item.documentCustodyType));
     const amountToCollect = Number(returnPaymentAmount) || 0;
 
     const conditionNotesParts: string[] = [];
@@ -712,7 +713,7 @@ export default function AdminRentalsPage() {
         await runAdminRentalAction('return', ids, {
           damagedUnits: returnDamagedUnits,
           conditionNotes: finalConditionNotes || undefined,
-          ...(hasPhysicalDocument && !partial ? { documentReturned: returnPhysicalDocReturned } : {}),
+          ...(hasPhysicalDocument && (!partial || ids.length === 1) ? { documentReturned: returnPhysicalDocReturned } : {}),
         });
       });
       if (!completed) return false;
@@ -997,6 +998,12 @@ export default function AdminRentalsPage() {
     return (item.wheelSizes || []).reduce((sum, wheel) => sum + (wizardAvailability.stockByItemAndSize.get(`${itemId}::${wheel.size}`) || 0), 0);
   };
 
+  const custodyUnits = newRentalCart.filter(line => line.product.itemType === 'bike' || Array.isArray(line.product.components))
+    .flatMap(line => Array.from({ length: line.quantity }, (_, i) => ({
+      key: JSON.stringify([line.product.id, line.selectedWheelSize, line.componentSelections, i]),
+      label: line.product.name + (line.selectedWheelSize ? ' · Aro ' + line.selectedWheelSize : ''),
+    })));
+
   const setRentalFreeTimeMode = (enabled: boolean) => {
     if (enabled && newRentalFlow !== 'immediate') return;
     if (enabled && newRentalCart.length > 0) {
@@ -1145,7 +1152,10 @@ export default function AdminRentalsPage() {
     const selectedCustomer = newRentalSelectedCustomerId
       ? customers.find(customer => customer.id === newRentalSelectedCustomerId)
       : undefined;
-    if (newRentalDocumentType === 'digital' && !selectedCustomer) {
+    const perBikeCustody = custodyUnits.length > 1
+      ? custodyUnits.map(unit => unitDocuments[unit.key] || {type: 'pending' as const, note: ''}) : undefined;
+    const needsPrivateDocument = newRentalDocumentType === 'digital' || perBikeCustody?.some(doc => doc.type === 'digital');
+    if (needsPrivateDocument && !selectedCustomer) {
       alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
     }
 
@@ -1168,7 +1178,8 @@ export default function AdminRentalsPage() {
         ...(selectedCustomer ? { customerId: selectedCustomer.id } : {}),
         ...(!selectedCustomer ? { quickPhone: customerPhone } : {}),
         ...(!selectedCustomer && newRentalQuickName.trim() ? { customerName: newRentalQuickName.trim() } : {}),
-        documentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' as const : newRentalDocumentType === 'digital' ? 'digital' as const : 'pending' as const,
+        documentCustodyType: needsPrivateDocument ? 'digital' as const : newRentalDocumentType === 'fisico' ? 'physical' as const : 'pending' as const,
+        ...(perBikeCustody ? { unitCustody: perBikeCustody } : {}),
         ...(newRentalDocumentCustody.trim() ? { documentCustodyNote: newRentalDocumentCustody.trim() } : {}),
       };
       manualCreateLockRef.current = true;
@@ -1252,7 +1263,8 @@ export default function AdminRentalsPage() {
         ...(newRentalQuickName.trim() ? { adminCustomerName: newRentalQuickName.trim() } : {}),
       } : {}),
       ...(newRentalFlow === 'immediate' ? {
-        adminDocumentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' : newRentalDocumentType === 'digital' ? 'digital' : 'pending',
+        adminDocumentCustodyType: needsPrivateDocument ? 'digital' : newRentalDocumentType === 'fisico' ? 'physical' : 'pending',
+        ...(perBikeCustody ? { adminUnitCustody: perBikeCustody } : {}),
         ...(newRentalDocumentCustody.trim() ? { adminDocumentCustodyNote: newRentalDocumentCustody.trim() } : {}),
       } : {}),
       adminNotes: combinedNotes,
@@ -1781,6 +1793,27 @@ export default function AdminRentalsPage() {
             <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
             <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
           </div>}
+          {custodyUnits.length > 1 && <fieldset className="space-y-2 text-xs text-white">
+            <legend className="font-bold">Custodia por bicicleta</legend>
+            {custodyUnits.map((unit, index) => {
+              const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
+              const setDocument = (patch: Partial<typeof value>) => setUnitDocuments(current => ({
+                ...current, [unit.key]: { ...value, ...patch } as (typeof unitDocuments)[string],
+              }));
+              return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
+                <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
+                <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type}
+                  onChange={event => setDocument({ type: event.target.value as (typeof unitDocuments)[string]['type'] })} className="min-w-0 rounded-lg bg-brand-charcoal p-2">
+                  <option value="pending">Pendiente</option><option value="physical">Físico</option>
+                  <option value="digital" disabled={!newRentalSelectedCustomerId}>Digital del cliente</option>
+                  <option value="exception">Excepción justificada</option>
+                </select>
+                <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)}
+                  placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'}
+                  maxLength={100} value={value.note} onChange={event => setDocument({ note: event.target.value })} />
+              </div>;
+            })}
+          </fieldset>}
           <label className="block text-[10px] font-bold uppercase text-white/60">Referencia de custodia (no escribas el número de documento)
             <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
           </label>
@@ -2386,6 +2419,7 @@ export default function AdminRentalsPage() {
               setNewRentalFlow('immediate');
               setIsFreeTime(false);
               setNewRentalDocumentType('pendiente');
+              setUnitDocuments({});
               setNewRentalDocumentCustody('');
               setNewRentalQuickPhone('');
               setNewRentalQuickName('');
