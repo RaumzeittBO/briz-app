@@ -264,6 +264,7 @@ try {
   report('3 última bicicleta: stock llega a cero y no puede sobreasignarse');
 
   await seedBike('ft-group-bike', 0, 'Cochabamba', [{ size: '26', stock: 3 }, { size: '27', stock: 1 }]);
+  await adminDb.doc('inventory/ft-group-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
   const bikes = [{ itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '27' }];
   const groupInput = { idempotencyKey: 'ft_' + unique(), store: 'Cochabamba', quickPhone: '+59170000612', bikes };
   const group = await call<{ sessionIds: string[]; reservationCode: string }>('startFreeTimeRental', groupInput);
