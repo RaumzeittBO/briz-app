@@ -1825,7 +1825,7 @@ export default function AdminRentalsPage() {
                 <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type}
                   onChange={event => setDocument({ type: event.target.value as (typeof unitDocuments)[string]['type'] })} className="min-w-0 rounded-lg bg-brand-charcoal p-2">
                   <option value="pending">Pendiente</option><option value="physical">Físico</option>
-                  <option value="digital" disabled={!newRentalSelectedCustomerId}>Digital del cliente</option>
+                  <option value="digital" disabled={!newRentalSelectedCustomerId || custodyUnits.some(candidate => candidate.key !== unit.key && unitDocuments[candidate.key]?.type === 'digital')}>Digital del cliente</option>
                   <option value="exception">Excepción justificada</option>
                 </select>
                 <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)}

@@ -1892,7 +1892,7 @@ function parseUnitCustody(value: unknown): UnitCustody[] {
     if (!Array.isArray(value) || !value.length || value.length > 100) {
         throw new HttpsError('invalid-argument', 'Registra una referencia de custodia por bicicleta.');
     }
-    return value.map(entry => {
+    const custody = value.map(entry => {
         if (!exactObject(entry) || !['physical', 'digital', 'pending', 'exception'].includes(String(entry.type))
             || typeof entry.note !== 'string' || entry.note.length > 100 || /\d{5,}/.test(entry.note)
             || (entry.type === 'exception' && !entry.note.trim())) {
@@ -1900,6 +1900,10 @@ function parseUnitCustody(value: unknown): UnitCustody[] {
         }
         return { type: entry.type as UnitCustody['type'], note: entry.note.trim() };
     });
+    if (custody.filter(document => document.type === 'digital').length > 1) {
+        throw new HttpsError('failed-precondition', 'La ficha permite verificar una sola identificación digital. Registra las demás custodias por separado.');
+    }
+    return custody;
 }
 
 function custodyFields(doc: UnitCustody) {
