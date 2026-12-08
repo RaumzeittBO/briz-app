@@ -1,4 +1,4 @@
-import { splitBikeRentalLine } from './groupedRentalLines';
+import { distributeGroupedDiscount, splitBikeRentalLine } from './groupedRentalLines';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizedPhoneIdentity } from './phoneIdentity';
 import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
@@ -1370,7 +1370,12 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         const discountRate = ['BRIZ10', 'DESCUENTO'].includes(input.discountCode || '') ? 0.1 : 0;
         if (input.discountCode && !discountRate) throw new HttpsError('invalid-argument', 'El código de descuento no es válido.');
         const total = Number((subtotal * (1 - discountRate)).toFixed(2));
-        if (discountRate) rentalLines.forEach((line) => { line.total = Number((Number(line.total) * 0.9).toFixed(2)); });
+        if (discountRate && immediateManualEntry) {
+            const discounted = distributeGroupedDiscount(rentalLines.map(line => ({ ...line, total: Number(line.total) })), total);
+            rentalLines.splice(0, rentalLines.length, ...discounted);
+        } else if (discountRate) {
+            rentalLines.forEach(line => { line.total = Number((Number(line.total) * 0.9).toFixed(2)); });
+        }
 
         const requestedByKey = mergeDemandsByResource(aggregateDemands(requestedDemands));
         // Touch one lock document per physical inventory resource. Concurrent

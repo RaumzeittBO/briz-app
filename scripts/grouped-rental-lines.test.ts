@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { splitBikeRentalLine } from '../functions/src/groupedRentalLines';
+import { distributeGroupedDiscount, splitBikeRentalLine } from '../functions/src/groupedRentalLines';
 
 for (const quantity of [1, 2, 3, 5]) {
     const bikes = splitBikeRentalLine({ quantity, total: 39.99, productId: 'urban', selectedWheelSize: '27' });
@@ -13,3 +13,6 @@ for (const quantity of [1, 2, 3, 5]) {
     });
 }
 console.log('PASS individually addressable rental lines preserve model, rim and exact cents');
+
+const discounted = distributeGroupedDiscount([{ total: 0.05 }, { total: 0.05 }, { total: 0.05 }], 0.14);
+assert.equal(discounted.reduce((sum, line) => sum + Math.round(line.total * 100), 0), 14);
