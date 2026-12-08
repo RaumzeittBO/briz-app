@@ -216,7 +216,10 @@ const getGroupedRentals = (rentalsList: Rental[]): GroupedRental[] => {
     }
   });
   
-  return Object.values(groups);
+  return Object.values(groups).map(group => {
+    const delivered = group.items.find(item => ['delivered', 'Entregado'].includes(item.status));
+    return delivered ? { ...group, status: delivered.status, returnedAt: undefined } : group;
+  });
 };
 
 const getReturnDateTime = (dateStr: string, pickupTimeStr: string, durationStr: string): Date => {
@@ -360,6 +363,7 @@ export default function AdminRentalsPage() {
   const [returnExtraHoursFee, setReturnExtraHoursFee] = useState(0);
   const [returnDamageFee, setReturnDamageFee] = useState(0);
   const [returnPhysicalDocReturned, setReturnPhysicalDocReturned] = useState(true);
+  const [returnSelectedIds, setReturnSelectedIds] = useState<string[]>([]);
   const [returnRegisterPayment, setReturnRegisterPayment] = useState(false);
   const [returnPaymentMethod, setReturnPaymentMethod] = useState<'Efectivo' | 'QR' | 'Transferencia'>('Efectivo');
   const [returnPaymentAmount, setReturnPaymentAmount] = useState('');
@@ -584,6 +588,7 @@ export default function AdminRentalsPage() {
 
   const openReturnDialog = (group: GroupedRental) => {
     setReturnModalGroup(group);
+    setReturnSelectedIds(group.items.filter(item => ['delivered', 'Entregado'].includes(item.status)).map(item => item.id));
     setReturnDamagedUnits(0);
     setReturnNotes('');
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
@@ -606,7 +611,15 @@ export default function AdminRentalsPage() {
   const handleConfirmReturnGroup = async () => {
     if (!returnModalGroup) return;
     const group = returnModalGroup;
-    const ids = group.items.map(item => item.id);
+    const delivered = group.items.filter(item => ['delivered', 'Entregado'].includes(item.status));
+    const ids = returnSelectedIds.filter(id => delivered.some(item => item.id === id));
+    const partial = ids.length < delivered.length || delivered.length < group.items.length;
+    if (!ids.length) return false;
+    if (!group.freeTimeMode && returnDamagedUnits > 0 && ids.length > 1) {
+      alert('Selecciona una sola línea para registrar el daño en la bicicleta correcta.');
+      return false;
+    }
+    if (!group.freeTimeMode && !window.confirm('¿Registrar la devolución de ' + ids.length + ' línea(s)?')) return false;
     const hasPhysicalDocument = group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType);
     const amountToCollect = Number(returnPaymentAmount) || 0;
 
@@ -681,7 +694,7 @@ export default function AdminRentalsPage() {
     try {
       const completed = await runExclusiveAction(group.id, 'return', async () => {
         // 1. If payment is recorded on return, write it cleanly into the payment ledger
-        if (returnRegisterPayment && amountToCollect > 0) {
+        if (!partial && returnRegisterPayment && amountToCollect > 0) {
           await recordRentalPaymentMovement({
             rentalIds: ids,
             type: 'receipt',
@@ -697,7 +710,7 @@ export default function AdminRentalsPage() {
         await runAdminRentalAction('return', ids, {
           damagedUnits: returnDamagedUnits,
           conditionNotes: finalConditionNotes || undefined,
-          ...(hasPhysicalDocument ? { documentReturned: returnPhysicalDocReturned } : {}),
+          ...(hasPhysicalDocument && !partial ? { documentReturned: returnPhysicalDocReturned } : {}),
         });
       });
       if (!completed) return false;
@@ -708,7 +721,7 @@ export default function AdminRentalsPage() {
 
     setReturnModalGroup(null);
     if (selected?.id === group.id) setSelected(null);
-    alert(
+    alert(partial ? 'Devolución registrada para las líneas seleccionadas.' :
       returnDamagedUnits > 0
         ? 'Devolución registrada. Las unidades dañadas quedaron apartadas en Mantenimiento/Taller, los pagos fueron registrados y los demás artículos volvieron al stock disponible.'
         : '¡Devolución y cierre registrados con éxito! Pagos liquidados y unidades devueltas al stock disponible.'
@@ -2762,11 +2775,21 @@ export default function AdminRentalsPage() {
                 <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 text-xs space-y-1.5">
                   <p className="text-white/50 font-bold uppercase text-[9px]">Cliente: {returnModalGroup.customerName}</p>
                   {returnModalGroup.freeTimeMode && <p className="font-bold text-amber-200">Tiempo Libre · el servidor calculará duración y tarifa al confirmar la devolución.</p>}
-                  {returnModalGroup.items.map((item, idx) => (
-                    <p key={idx} className="text-white font-black">
-                      • {item.quantity}x {item.productName} {item.selectedWheelSize ? `(Aro ${item.selectedWheelSize})` : ''}
-                    </p>
-                  ))}
+                  {returnModalGroup.items.map((item, idx) => {
+                    const canReturn = ['delivered', 'Entregado'].includes(item.status);
+                    const label = (idx + 1) + '. ' + item.quantity + ' × ' + item.productName
+                      + (item.selectedWheelSize ? ' · Aro ' + item.selectedWheelSize : '');
+                    return <label key={item.id} className="flex items-start gap-2 text-white">
+                      {!returnModalGroup.freeTimeMode && <input type="checkbox" disabled={!canReturn || Boolean(busyActionByGroup[returnModalGroup.id])} checked={canReturn && returnSelectedIds.includes(item.id)}
+                        onChange={event => {
+                          setReturnRegisterPayment(false);
+                          setReturnSelectedIds(ids => event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
+                        }} />}
+                      <span>{label} · {canReturn ? 'Entregada' : item.status}</span>
+                    </label>;
+                  })}
+                  {!returnModalGroup.freeTimeMode && returnSelectedIds.length < returnModalGroup.items.length &&
+                    <p className="text-amber-200">Registra los pagos y la devolución de documentos por separado.</p>}
                 </div>
 
                 {/* Financial Summary */}
@@ -2855,7 +2878,7 @@ export default function AdminRentalsPage() {
                     </label>
                   </div>
 
-                  {returnRegisterPayment && (
+                  {returnRegisterPayment && returnSelectedIds.length === returnModalGroup.items.length && (
                     <div className="grid grid-cols-2 gap-2 pt-2">
                       <select
                         value={returnPaymentMethod}

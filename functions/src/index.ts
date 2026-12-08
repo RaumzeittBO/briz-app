@@ -1434,8 +1434,13 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         const availabilityGroupId = digest(`${uid}:${input.idempotencyKey}`);
         const storedLines = immediateManualEntry ? rentalLines.flatMap(line => {
             const product = inventoryById.get(String(line.productId));
-            if (line.productType !== 'single' || product?.itemType !== 'bike') return [line];
-            return splitBikeRentalLine({ ...line, quantity: Number(line.quantity), total: Number(line.total) });
+            if (line.productType !== 'combo' && product?.itemType !== 'bike') return [line];
+            const quantity = Number(line.quantity);
+            const snapshot = line.comboDemandSnapshot as Parameters<typeof resizeComboDemand>[0] | undefined;
+            const units = splitBikeRentalLine({ ...line, quantity, total: Number(line.total) });
+            if (!snapshot || quantity === 1) return units;
+            const unitDemand = resizeComboDemand(snapshot, quantity, 1);
+            return units.map(unit => ({ ...unit, comboDemandSnapshot: { ...snapshot, units: unitDemand } }));
         }) : rentalLines;
         const groupDocs = storedLines.map((line, index) => {
             const id = `${reservationCode}_${String(index + 1).padStart(2, '0')}`;
