@@ -1718,7 +1718,7 @@ try {
     const now = new Date();
     const walkIn = await call<{ reservationCode: string; rentalIds: string[]; total: number }>(userA.functions, 'createRentalGroup', {
         adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true,
-        adminCustomerPhone: '+59170000993',
+        adminCustomerPhone: '+59170001987',
         idempotencyKey: 'grouped_walkin_' + crypto.randomUUID(),
         date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(now),
         pickupTime: new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' }).format(now),
@@ -1759,7 +1759,7 @@ try {
     });
     const comboNow = new Date();
     const walkInCombo = await call<{ rentalIds: string[]; total: number }>(userA.functions, 'createRentalGroup', {
-        adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true, adminCustomerPhone: '+59170000994',
+        adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true, adminCustomerPhone: '+59170001988',
         idempotencyKey: 'group_combo_walkin_' + crypto.randomUUID(),
         date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(comboNow),
         pickupTime: new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' }).format(comboNow),
