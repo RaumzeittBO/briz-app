@@ -263,6 +263,27 @@ try {
   report('2 doble inicio concurrente serializa el acceso a una unidad; solo una operación gana');
   report('3 última bicicleta: stock llega a cero y no puede sobreasignarse');
 
+  await seedBike('ft-group-bike', 0, 'Cochabamba', [{ size: '26', stock: 3 }, { size: '27', stock: 1 }]);
+  const bikes = [{ itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '26' }, { itemId: 'ft-group-bike', wheelSize: '27' }];
+  const groupInput = { idempotencyKey: 'ft_' + unique(), store: 'Cochabamba', quickPhone: '+59170000612', bikes };
+  const group = await call<{ sessionIds: string[]; reservationCode: string }>('startFreeTimeRental', groupInput);
+  assert.equal(group.sessionIds.length, 3);
+  const retryGroup = await call<typeof group>('startFreeTimeRental', groupInput);
+  assert.deepEqual(retryGroup.sessionIds, group.sessionIds);
+  const beforeFailedGroup = await adminDb.doc('inventory/ft-group-bike').get();
+  assert.deepEqual(beforeFailedGroup.get('wheelSizes').map(wheel => wheel.stock), [1, 0]);
+  await assert.rejects(() => call('startFreeTimeRental', { ...groupInput, idempotencyKey: 'ft_' + unique() }), /stock/i);
+  assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [1, 0]);
+  const partialFinish = { sessionId: group.sessionIds[0], idempotencyKey: 'ft_' + unique(), damaged: false };
+  await call('finishFreeTimeRental', partialFinish);
+  await call('finishFreeTimeRental', partialFinish);
+  assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [2, 0]);
+  const remaining = await Promise.all(group.sessionIds.slice(1).map(id => adminDb.doc('rentals/' + id).get()));
+  assert.ok(remaining.every(row => row.get('reservationCode') === group.reservationCode && row.get('status') === 'delivered'));
+  for (const row of remaining) await call('finishFreeTimeRental', { sessionId: row.id, idempotencyKey: 'ft_' + unique(), damaged: false });
+  assert.deepEqual((await adminDb.doc('inventory/ft-group-bike').get()).get('wheelSizes').map(wheel => wheel.stock), [3, 1]);
+  report('Tiempo Libre grupal: inicio atómico, dos aros, reintentos y devolución parcial sin duplicar stock');
+
   await seedBike('ft-reserved-bike', 1);
   const reservationStart = Date.now() + 24 * 60 * 60 * 1000;
   await adminDb.collection('rentals').doc('ft-pending-reservation').set({

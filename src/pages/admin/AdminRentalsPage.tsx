@@ -588,7 +588,8 @@ export default function AdminRentalsPage() {
 
   const openReturnDialog = (group: GroupedRental) => {
     setReturnModalGroup(group);
-    setReturnSelectedIds(group.items.filter(item => ['delivered', 'Entregado'].includes(item.status)).map(item => item.id));
+    const deliveredIds = group.items.filter(item => ['delivered', 'Entregado'].includes(item.status)).map(item => item.id);
+    setReturnSelectedIds(group.freeTimeMode ? deliveredIds.slice(0, 1) : deliveredIds);
     setReturnDamagedUnits(0);
     setReturnNotes('');
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
@@ -639,7 +640,7 @@ export default function AdminRentalsPage() {
     const finalConditionNotes = conditionNotesParts.join(' | ');
 
     if (group.freeTimeMode) {
-      const row = group.items[0];
+      const row = delivered.find(item => item.id === ids[0])!;
       const storageKey = `briz_free_time_finish_${row.id}`;
       const fingerprint = JSON.stringify({ sessionId: row.id, damaged: returnDamagedUnits > 0, conditionNotes: finalConditionNotes, documentReturned: returnPhysicalDocReturned });
       let attempt: { fingerprint: string; key: string } | null = null;
@@ -667,8 +668,8 @@ export default function AdminRentalsPage() {
           total: Number(result.total) || 0,
           returnedAt: result.closedAt || undefined,
           status: 'returned',
-          items: group.items.map(item => ({
-            ...item,
+          items: [{
+            ...row,
             status: 'returned',
             total: Number(result.total) || 0,
             returnedAt: result.closedAt || undefined,
@@ -676,7 +677,7 @@ export default function AdminRentalsPage() {
             freeTimeElapsedMilliseconds: result.elapsedMilliseconds,
             freeTimeElapsedSeconds: result.elapsedSeconds,
             freeTimePricing: result.pricing,
-          })),
+          }],
         };
         setReturnModalGroup(null);
         alert(`Devolución registrada por el servidor. Tiempo real: ${formatElapsedHms(result.elapsedMilliseconds)}. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
@@ -991,12 +992,9 @@ export default function AdminRentalsPage() {
   const setRentalFreeTimeMode = (enabled: boolean) => {
     if (enabled && newRentalFlow !== 'immediate') return;
     if (enabled && newRentalCart.length > 0) {
-      const compatible = newRentalCart.length === 1
-        && newRentalCart[0].quantity === 1
-        && newRentalCart[0].product.itemType === 'bike'
-        && newRentalCart[0].product.components === undefined;
+      const compatible = newRentalCart.every(item => item.product.itemType === 'bike' && item.product.components === undefined);
       if (!compatible) {
-        alert('Tiempo Libre admite una bicicleta individual por sesión. Retira los productos adicionales para continuar.');
+        alert('Tiempo Libre admite bicicletas individuales. Retira los otros productos para continuar.');
         return;
       }
     }
@@ -1016,7 +1014,7 @@ export default function AdminRentalsPage() {
         />
         <span>Tiempo Libre — calcular según el tiempo utilizado</span>
       </label>
-      {isFreeTime && <p className="pl-6 text-[10px] leading-relaxed text-amber-100/80">Se liquida al devolver. La hora de salida la registra el servidor al confirmar la entrega. Una sesión admite una bicicleta individual.</p>}
+      {isFreeTime && <p className="pl-6 text-[10px] leading-relaxed text-amber-100/80">Se liquida al devolver. La hora de salida la registra el servidor al confirmar la entrega. Cada bicicleta tiene su propio cronómetro.</p>}
     </div>
   ) : null;
 
@@ -1041,7 +1039,6 @@ export default function AdminRentalsPage() {
   const addToCart = (product: any, isCombo = false) => {
     if (isFreeTime) {
       if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre se inicia con una bicicleta individual.'); return; }
-      if (newRentalCart.length > 0) { alert('Tiempo Libre permite una bicicleta por sesión.'); return; }
     }
     let size = '';
     if (!isCombo && product.hasWheelSizes && product.wheelSizes) {
@@ -1146,9 +1143,8 @@ export default function AdminRentalsPage() {
 
     if (isFreeTime) {
       const item = newRentalCart[0];
-      if (newRentalFlow !== 'immediate' || newRentalCart.length !== 1 || newRentalCart[0].quantity !== 1
-          || item.product.itemType !== 'bike' || item.product.components !== undefined) {
-        alert('Tiempo Libre requiere una sola bicicleta individual y una entrega inmediata.'); return;
+      if (newRentalFlow !== 'immediate' || !item || newRentalCart.some(line => line.product.itemType !== 'bike' || line.product.components !== undefined)) {
+        alert('Tiempo Libre requiere bicicletas individuales y una entrega inmediata.'); return;
       }
       const customerPhone = newRentalQuickPhone.trim();
       const store = newRentalStore || (adminProfile?.store && adminProfile.store !== 'all' ? adminProfile.store : String(item.product.store || 'Cochabamba'));
@@ -1156,9 +1152,11 @@ export default function AdminRentalsPage() {
         alert('La sucursal seleccionada no coincide con la sucursal de esta bicicleta.'); return;
       }
       const draft = {
-        itemId: item.product.id,
+        bikes: newRentalCart.flatMap(line => Array.from({ length: line.quantity }, () => ({
+          itemId: line.product.id,
+          ...(line.selectedWheelSize ? { wheelSize: line.selectedWheelSize } : {}),
+        }))),
         store,
-        ...(item.selectedWheelSize ? { wheelSize: item.selectedWheelSize } : {}),
         ...(selectedCustomer ? { customerId: selectedCustomer.id } : {}),
         ...(!selectedCustomer ? { quickPhone: customerPhone } : {}),
         ...(!selectedCustomer && newRentalQuickName.trim() ? { customerName: newRentalQuickName.trim() } : {}),
@@ -2685,7 +2683,7 @@ export default function AdminRentalsPage() {
                     ))}
                   </div>
                   <p className="text-white/50 text-[10px] font-bold mt-1.5 uppercase">
-                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · <FreeTimeClock startedAtMs={g.items[0]?.startTimestamp} /> · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
+                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · {g.items.filter(item => item.freeTimeState === 'active').map((item, index) => <span key={item.id}> #{index + 1} <FreeTimeClock startedAtMs={item.startTimestamp} /></span>)} · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
                   </p>
                 </div>
 
@@ -2780,12 +2778,12 @@ export default function AdminRentalsPage() {
                     const label = (idx + 1) + '. ' + item.quantity + ' × ' + item.productName
                       + (item.selectedWheelSize ? ' · Aro ' + item.selectedWheelSize : '');
                     return <label key={item.id} className="flex items-start gap-2 text-white">
-                      {!returnModalGroup.freeTimeMode && <input type="checkbox" disabled={!canReturn || Boolean(busyActionByGroup[returnModalGroup.id])} checked={canReturn && returnSelectedIds.includes(item.id)}
+                      {<input type={returnModalGroup.freeTimeMode ? 'radio' : 'checkbox'} name={returnModalGroup.freeTimeMode ? 'free-time-return-row' : undefined} disabled={!canReturn || Boolean(busyActionByGroup[returnModalGroup.id])} checked={canReturn && returnSelectedIds.includes(item.id)}
                         onChange={event => {
                           setReturnRegisterPayment(false);
-                          setReturnSelectedIds(ids => event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
+                          setReturnSelectedIds(ids => returnModalGroup.freeTimeMode ? [item.id] : event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
                         }} />}
-                      <span>{label} · {canReturn ? 'Entregada' : item.status}</span>
+                      <span>{label} · {canReturn ? 'Entregada' : item.status}{item.freeTimeMode && canReturn && <> · <FreeTimeClock startedAtMs={item.startTimestamp} /></>}</span>
                     </label>;
                   })}
                   {!returnModalGroup.freeTimeMode && returnSelectedIds.length < returnModalGroup.items.length &&
