@@ -195,8 +195,9 @@ export interface Rental {
     customerPending?: boolean;
     freeTimeStartedAt?: string;
     freeTimePricing?: Record<string, unknown>;
-    documentCustodyType?: 'physical' | 'digital' | 'pending' | 'fisico' | 'pendiente';
-    documentCustodyStatus?: 'held' | 'verified' | 'pending' | 'returned';
+    documentCustodyType?: 'physical' | 'digital' | 'pending' | 'fisico' | 'pendiente' | 'exception';
+    documentCustodyStatus?: 'held' | 'verified' | 'pending' | 'returned' | 'exception';
+    documentCustodyNote?: string;
     customerPhone: string;
     customerCI: string;
     customerEmail?: string;

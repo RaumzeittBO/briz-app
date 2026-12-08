@@ -412,7 +412,12 @@ try {
     assert.equal(await adminNav.getByText('Tiempo Libre', { exact: true }).count(), 0, 'The stale entry is also removed from the menu editor.');
     assert.equal(await adminNav.getByText('Otro nombre', { exact: true }).count(), 0, 'Renamed links to the old route stay removed from menu editing.');
     await adminNav.getByRole('button', { name: 'Guardar' }).click();
-    const savedNavigation = (await adminDb.doc('settings/admin_navigation').get()).get('links') as Array<{ key?: string; label?: string; href?: string }>;
+    const readLinks = async () => (await adminDb.doc('settings/admin_navigation').get()).get('links') as Array<{ key?: string; label?: string; href?: string }>;
+    let savedNavigation = await readLinks();
+    for (let retry = 0; retry < 40 && savedNavigation.some(link => link.key === 'free-time' || link.href?.startsWith('/admin/free-time')); retry++) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      savedNavigation = await readLinks();
+    }
     assert.equal(savedNavigation.some(link => link.key === 'free-time' || link.href?.startsWith('/admin/free-time') || link.label === 'Tiempo Libre'), false, 'Saving custom links permanently removes legacy Free Time navigation entries.');
     await page.getByPlaceholder('Buscar por cliente, código...').fill(String(openRental.get('reservationCode')));
     await page.getByText(String(openRental.get('reservationCode')), { exact: true }).waitFor();

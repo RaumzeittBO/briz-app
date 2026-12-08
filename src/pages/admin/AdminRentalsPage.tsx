@@ -2823,6 +2823,7 @@ export default function AdminRentalsPage() {
                       {<input type={returnModalGroup.freeTimeMode ? 'radio' : 'checkbox'} name={returnModalGroup.freeTimeMode ? 'free-time-return-row' : undefined} disabled={!canReturn || Boolean(busyActionByGroup[returnModalGroup.id])} checked={canReturn && returnSelectedIds.includes(item.id)}
                         onChange={event => {
                           setReturnRegisterPayment(false);
+                          setReturnPhysicalDocReturned(false);
                           setReturnSelectedIds(ids => returnModalGroup.freeTimeMode ? [item.id] : event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
                         }} />}
                       <span>{label} · {canReturn ? 'Entregada' : item.status}{item.freeTimeMode && canReturn && <> · <FreeTimeClock startedAtMs={item.startTimestamp} /></>}</span>
@@ -3228,24 +3229,31 @@ export default function AdminRentalsPage() {
 
                   {selected.freeTimeMode && <div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
                     <h4 className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">Custodia de identificación</h4>
-                    <p className="text-xs text-white/70">Tipo: {selected.items[0]?.documentCustodyType || 'pending'} · Estado: {selected.items[0]?.documentCustodyStatus || 'pending'}</p>
+                    {selected.items.map((row, index) => <section key={row.id} className="space-y-2 border-t border-white/10 pt-2">
+                      <p className="text-xs font-bold text-white">{index + 1}. {row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
+                      {row.freeTimeState === 'active' && <FreeTimeClock startedAtMs={row.startTimestamp} />}
+                      {row.freeTimeState === 'closed' && <p className="text-xs text-white/70">Duración {formatElapsedHms(row.freeTimeElapsedMilliseconds)} · Bs. {(row.total || 0).toFixed(2)}</p>}
+                      {row.documentCustodyNote && <p className="text-xs text-white/70">{row.documentCustodyNote}</p>}
+                    <p className="text-xs text-white/70">Tipo: {row.documentCustodyType || 'pending'} · Estado: {row.documentCustodyStatus || 'pending'}</p>
                     <div className="flex flex-wrap gap-2">
-                      {(selected.items[0]?.documentCustodyType === 'physical' ? [selected.items[0]?.documentCustodyStatus === 'returned' ? 'held' : 'returned']
-                        : selected.items[0]?.documentCustodyType === 'digital' ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
-                        const row = selected.items[0];
+                      {(row.documentCustodyType === 'physical' ? [row.documentCustodyStatus === 'returned' ? 'held' : 'returned']
+                        : ['digital', 'exception'].includes(String(row.documentCustodyType)) ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
                         const confirmed = nextStatus !== 'returned' || confirm('¿Confirmas que el documento físico fue devuelto al cliente?');
                         if (!confirmed) return;
                         setCustodySaving(true);
                         try {
                           await updateFreeTimeDocumentCustody({ sessionId: row.id, status: nextStatus as 'held' | 'returned' | 'verified', idempotencyKey: `doc_${crypto.randomUUID().replaceAll('-', '')}` });
                           const nextType = nextStatus === 'verified' ? 'digital' : 'physical';
-                          const next = { ...selected, items: selected.items.map(item => ({ ...item, documentCustodyType: nextType as Rental['documentCustodyType'], documentCustodyStatus: nextStatus as Rental['documentCustodyStatus'] })) };
+                          const next = { ...selected, items: selected.items.map(item => item.id === row.id ? ({ ...item, documentCustodyType: nextType as Rental['documentCustodyType'], documentCustodyStatus: nextStatus as Rental['documentCustodyStatus'] }) : item) };
                           setSelected(next);
                         } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo actualizar la custodia.'); }
                         finally { setCustodySaving(false); }
                       }} className="border border-white/10 bg-white/5 text-white hover:bg-white/10">{custodySaving ? 'Guardando…' : nextStatus === 'held' ? 'Registrar documento físico recibido' : nextStatus === 'returned' ? 'Marcar documento devuelto' : 'Verificar identificación digital'}</Button>)}
                     </div>
-                    {selected.items[0]?.documentCustodyType === 'digital' && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                    {row.documentCustodyType === 'digital' && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                    </section>)}
+                    {selected.status === 'returned' && selected.items.some(row => row.documentCustodyStatus === 'held') &&
+                      <p className="text-xs font-bold text-amber-200">Quedan documentos físicos en custodia.</p>}
                   </div>}
 
                   {/* Rental Products Snapshot Card */}
