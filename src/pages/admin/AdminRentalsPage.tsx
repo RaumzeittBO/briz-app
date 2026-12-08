@@ -809,6 +809,7 @@ export default function AdminRentalsPage() {
         ...(paymentReference ? { referenceMovementId: paymentReference } : {}),
       }]);
       setPaymentModalGroup(null);
+      if (group.freeTimeMode && group.items.length > 1 && paymentType === 'receipt') setFreeTimeReceiptGroup(group);
       if (group.freeTimeMode && group.items.length === 1 && paymentType === 'receipt') {
         const paidAfter = Math.round(((Number(group.items[0]?.amountPaid) || 0) + Number(paymentAmount)) * 100) / 100;
         const excessPending = (group.items[0]?.freeTimePricing?.status === 'excess_review');
@@ -3053,30 +3054,38 @@ export default function AdminRentalsPage() {
       </Dialog>
 
       <Dialog open={!!freeTimeReceiptGroup} onOpenChange={open => { if (!open) setFreeTimeReceiptGroup(null); }}>
-        <DialogContent className="max-w-md w-[95vw] bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+        <DialogContent className="max-w-md w-[95vw] max-h-[90vh] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
           {freeTimeReceiptGroup && (() => {
             const group = freeTimeReceiptGroup;
-            const row = group.items[0];
             const methodSummary = paymentMethodsFor(group).summary;
-            const paid = methodSummary.hasLedger ? methodSummary.netReceipts : Number(row.amountPaid) || 0;
-            const pricingStatus = String(row.freeTimePricing?.status || 'rate_unavailable');
+            const paid = methodSummary.hasLedger ? methodSummary.netReceipts : group.items.reduce((sum, row) => sum + (Number(row.amountPaid) || 0), 0);
+            const hasOpenUnits = group.items.some(row => row.freeTimeState === 'active');
+            const hasExcess = group.items.some(row => row.freeTimePricing?.status === 'excess_review');
+            const hasMissingRate = group.items.some(row => row.freeTimeState === 'closed' && row.freeTimePricing?.status === 'rate_unavailable');
             return <div className="space-y-4">
               <DialogHeader><DialogTitle className="font-black text-white">Comprobante · Tiempo Libre</DialogTitle></DialogHeader>
               <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="font-black text-brand-yellow">{group.reservationCode}</p>
-                <p className="mt-2">{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ` · Aro ${row.selectedWheelSize}` : ''}</p>
                 <p className="text-white/60">Cliente: {group.customerName}{group.customerPhone ? ` · ${group.customerPhone}` : ''}</p>
-                <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
-                <p className="text-white/60">Devolución: {row.returnedAt ? formatDateTime(row.returnedAt) : 'Hora autorizada por el servidor'}</p>
-                <p className="text-white/60">Duración exacta: <span className="font-mono tabular-nums text-white">{formatElapsedHms(row.freeTimeElapsedMilliseconds)}</span></p>
+                {group.items.map(row => <section key={row.id} className="mt-2 border-t border-white/10 pt-2">
+                  <p>{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
+                  <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
+                  {row.freeTimeState === 'active' ? <p>En curso</p> : <>
+                    <p className="text-white/60">Devolución: {row.returnedAt ? formatDateTime(row.returnedAt) : 'Hora autorizada por el servidor'}</p>
+                    <p className="text-white/60">Duración exacta: <span className="font-mono tabular-nums text-white">{formatElapsedHms(row.freeTimeElapsedMilliseconds)}</span></p>
+                    {group.items.length > 1 && <p>Liquidado: Bs. {(row.total || 0).toFixed(2)}</p>}
+                  </>}
+                </section>)}
+
               </div>
               <div className="space-y-1 rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="flex justify-between"><span>Total liquidado</span><strong>Bs. {group.total.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Pagos registrados</span><strong>Bs. {paid.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {Math.max(0, group.total - paid).toFixed(2)}</strong></p>
                 <p className="break-words text-xs text-white/65">Métodos: {paymentMethodsFor(group).label}</p>
-                {pricingStatus === 'excess_review' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
-                {pricingStatus === 'rate_unavailable' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
+                {hasOpenUnits && <p role="status" className="text-xs text-amber-200">Quedan bicicletas en curso. El importe liquidado es parcial.</p>}
+                {hasExcess && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
+                {hasMissingRate && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
               </div>
               <Button className="w-full bg-brand-yellow font-black text-brand-black" onClick={() => setFreeTimeReceiptGroup(null)}>Cerrar comprobante</Button>
             </div>;
