@@ -31,7 +31,7 @@ import {
     verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import { auth, db, storage } from '../lib/firebase';
-import { runAdminRentalAction, updateRentalGroup, recordRentalPaymentMovement as recordRentalPaymentBackend, type RecordRentalPaymentMovementInput } from '../lib/backend';
+import { saveComboComposition, runAdminRentalAction, updateRentalGroup, recordRentalPaymentMovement as recordRentalPaymentBackend, type RecordRentalPaymentMovementInput } from '../lib/backend';
 import type { RentalPaymentMovement } from '../lib/rentalReportMoney';
 import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { cyclingRoutes as DEFAULT_ROUTES, type CyclingRoute } from '../data/mockData';
@@ -212,6 +212,7 @@ export interface Rental {
     productNameSnapshot?: string;
 
     selectedWheelSize?: string;
+    comboDemandSnapshot?: import('../../functions/src/domain').ComboDemandSnapshot;
     componentSelections?: ComponentSelection[];
 
     quantity: number;
@@ -437,8 +438,8 @@ interface StoreContextType {
     deleteInventoryItem: (id: string) => Promise<void>;
 
     // Combo CRUD
-    addCombo: (combo: ComboProduct) => Promise<void>;
-    updateCombo: (id: string, combo: Partial<ComboProduct>, expected?: Partial<ComboProduct>) => Promise<void>;
+    addCombo: (combo: ComboProduct, acknowledgeUnusual?: boolean) => Promise<void>;
+    updateCombo: (id: string, combo: Partial<ComboProduct>, expected?: Partial<ComboProduct>, acknowledgeUnusual?: boolean) => Promise<void>;
     deleteCombo: (id: string) => Promise<void>;
 
     // Rental CRUD & Group Atomic Operations
@@ -1227,6 +1228,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                     productId: String(data.productId || ''),
                     quantity: Number(data.quantity) || 0,
                     ...(typeof data.selectedWheelSize === 'string' ? { selectedWheelSize: data.selectedWheelSize } : {}),
+                    comboDemandSnapshot: data.comboDemandSnapshot,
                     ...(Array.isArray(data.componentSelections) ? { componentSelections: data.componentSelections } : {}),
                 };
                 return getRentalInventoryDemands(rental, currentInventory, combos)
@@ -1238,6 +1240,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                     productType: rentalData.productType === 'combo' ? 'combo' : 'single',
                     productId: String(rentalData.productId || ''), quantity: Number(rentalData.quantity) || 0,
                     ...(typeof rentalData.selectedWheelSize === 'string' ? { selectedWheelSize: rentalData.selectedWheelSize } : {}),
+                    comboDemandSnapshot: rentalData.comboDemandSnapshot,
                     ...(Array.isArray(rentalData.componentSelections) ? { componentSelections: rentalData.componentSelections } : {}),
                 }, currentInventory, combos).find(demand => demand.itemId === id && removalSizes.includes(String(demand.wheelSize || '')))?.wheelSize;
                 throw new Error(`No puedes eliminar el aro ${wheelSize || ''}: tiene una reserva o alquiler activo (${String(rentalData.reservationCode || activeRental.id)}).`);
@@ -1476,10 +1479,14 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
             : Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)));
     };
 
-    const addCombo = async (combo: ComboProduct) => {
-        await setDoc(doc(db, 'combos', combo.id), combo);
+    const addCombo = async (combo: ComboProduct, acknowledgeUnusual = false) => {
+        await saveComboComposition({ id: combo.id, patch: combo, expected: {}, create: true, acknowledgeUnusual });
     };
-    const updateCombo = async (id: string, updates: Partial<ComboProduct>, expected?: Partial<ComboProduct>) => {
+    const updateCombo = async (id: string, updates: Partial<ComboProduct>, expected?: Partial<ComboProduct>, acknowledgeUnusual = false) => {
+        if (['components', 'active', 'availableForRental', 'store'].some(key => Object.hasOwn(updates, key))) {
+            await saveComboComposition({ id, patch: updates, expected: expected || {}, acknowledgeUnusual });
+            return;
+        }
         const comboRef = doc(db, 'combos', id);
         await runTransaction(db, async transaction => {
             const snapshot = await transaction.get(comboRef);
@@ -1494,7 +1501,9 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
         });
     };
     const deleteCombo = async (id: string) => {
-        await deleteDoc(doc(db, 'combos', id));
+        const existing = combos.find(combo => combo.id === id);
+        if (!existing) throw new Error('El combinado ya no existe.');
+        await updateCombo(id, { active: false, availableForRental: false, availableForSale: false }, existing);
     };
 
     /** Server callable validates role, interval and inventory and commits group-wide confirmation. */

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { normalizedPhoneIdentity } from './phoneIdentity';
 import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,6 +28,7 @@ import {
     parseDateTime,
     parseDurationHours,
     rentalDemands,
+    resizeComboDemand,
     shippingFee,
     type CatalogItem,
     type Combo,
@@ -263,6 +265,7 @@ function normalizeLegacyRental(doc: QueryDocumentSnapshot<DocumentData>): Rental
         productId: value.productId,
         quantity: Number(value.quantity) || 0,
         selectedWheelSize: typeof value.selectedWheelSize === 'string' ? value.selectedWheelSize : undefined,
+        comboDemandSnapshot: value.comboDemandSnapshot,
         componentSelections: Array.isArray(value.componentSelections) ? value.componentSelections : undefined,
         selectedAccessories: Array.isArray(value.selectedAccessories) ? value.selectedAccessories : undefined,
         status: String(value.status),
@@ -1329,8 +1332,10 @@ export const createRentalGroup = onCall(callable(), async (request) => {
                 ...(line.wheelSize ? { selectedWheelSize: line.wheelSize } : {}),
                 ...(componentSelections ? { componentSelections } : {}),
             };
-            requestedDemands.push(...rentalDemands({ ...rental, selectedAccessories: [] }, inventory, combos));
-            rentalLines.push({ ...rental, productName: product!.name, productNameSnapshot: product!.name, total: lineTotal });
+            const units = rentalDemands(rental, inventory, combos);
+            requestedDemands.push(...units);
+            const comboDemandSnapshot = combo ? { version: 1, productId: line.productId, capturedAt: new Date().toISOString(), units } : undefined;
+            rentalLines.push({ ...rental, ...(comboDemandSnapshot ? { comboDemandSnapshot } : {}), productName: product!.name, productNameSnapshot: product!.name, total: lineTotal });
             subtotal += lineTotal;
             if (line.productType === 'combo' || inventoryById.get(line.productId)?.itemType === 'bike') bikes += line.quantity;
         }
@@ -1708,6 +1713,7 @@ function rentalLinesDemands(rows: DocumentData[], inventory: CatalogItem[], comb
     return aggregateDemands(rows.flatMap((row) => rentalDemands({
         productType: row.productType === 'combo' ? 'combo' : 'single', productId: String(row.productId || ''),
         quantity: Number(row.quantity) || 0, selectedWheelSize: row.selectedWheelSize,
+        comboDemandSnapshot: row.comboDemandSnapshot,
         componentSelections: Array.isArray(row.componentSelections) ? row.componentSelections : undefined,
         selectedAccessories: Array.isArray(row.selectedAccessories) ? row.selectedAccessories : undefined,
     }, inventory, combos)));
@@ -1717,7 +1723,7 @@ function assertComboSelections(rows: DocumentData[], inventory: CatalogItem[], c
     const inventoryById = new Map(inventory.map((item) => [item.id, item]));
     const combosById = new Map(combos.map((combo) => [combo.id, combo]));
     for (const row of rows) {
-        if (row.productType !== 'combo') continue;
+        if (row.productType !== 'combo' || row.comboDemandSnapshot) continue;
         const combo = combosById.get(String(row.productId));
         if (!combo) throw new HttpsError('failed-precondition', `No se puede validar el combo histórico ${String(row.productName || row.productId)}.`);
         for (const component of combo.components) {
@@ -2647,6 +2653,26 @@ export const updateRentalGroup = onCall(callable(), async (request) => {
                 mapsLink: cleanString(request.data.mapsLink, 500), notes: cleanString(request.data.notes, 1000),
                 updatedAt: new Date().toISOString(), lastUpdatedBy: uid,
             };
+            delete data.comboDemandSnapshot;
+            if (combo) {
+                const sameProduct = existing?.productType === 'combo' && existing.productId === line.productId;
+                const sameWheel = sameProduct && (existing.selectedWheelSize || '') === (line.selectedWheelSize || '');
+                const sameQuantity = sameProduct && Number(existing.quantity) === line.quantity;
+                if (sameWheel && existing?.componentSelections) data.componentSelections = existing.componentSelections;
+                if (sameWheel && existing?.comboDemandSnapshot) {
+                    const snapshot = existing.comboDemandSnapshot;
+                    data.comboDemandSnapshot = sameQuantity ? snapshot : {
+                        ...snapshot, units: resizeComboDemand(snapshot, Number(existing.quantity), line.quantity),
+                    };
+                } else if (sameProduct && existing?.comboDemandSnapshot && !sameWheel) {
+                    throw new HttpsError('failed-precondition', 'Cambia el aro reemplazando la línea del combinado para validar la nueva composición.');
+                } else if (!(sameWheel && sameQuantity)) {
+                    data.comboDemandSnapshot = {
+                        version: 1, productId: line.productId, capturedAt: new Date().toISOString(),
+                        units: rentalLinesDemands([{ ...data, selectedAccessories: [] }], inventory, combos),
+                    };
+                }
+            }
             nextRows.push({ ref: db.doc(`rentals/${data.id}`), data });
         }
         const bikeCount = nextRows.reduce((sum, { data }) => {
@@ -3248,4 +3274,109 @@ export const sendReservationNotification = onDocumentCreated({
 // Minimal health endpoint for emulator smoke checks only; it exposes no project data.
 export const backendHealth = onRequest({ region: 'us-central1', maxInstances: 2 }, (_request, response) => {
     response.status(200).json({ ok: true, service: 'briz-functions' });
+});
+
+
+export const saveComboComposition = onCall(callable(), async (request) => {
+    const { uid } = requireAuth(request);
+    const { id, patch, expected, create, acknowledgeUnusual } = request.data || {};
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,150}$/.test(id)
+        || !exactObject(patch) || !exactObject(expected)
+        || Object.keys(patch).some(key => key.includes('.') || ['__proto__', 'constructor', 'prototype'].includes(key))) {
+        throw new HttpsError('invalid-argument', 'Edición de combinado inválida.');
+    }
+    const comboRef = db.doc('combos/' + id);
+    const auditRef = db.collection('comboCompositionAudits').doc();
+    await db.runTransaction(async tx => {
+        const [roleSnap, comboSnap] = await Promise.all([tx.get(db.doc('adminUsers/' + uid)), tx.get(comboRef)]);
+        const role = roleSnap.data();
+        if (!role?.active || !['admin', 'manager'].includes(role.role)) {
+            throw new HttpsError('permission-denied', 'No tienes permiso para editar combinados.');
+        }
+        if (comboSnap.exists === (create === true)) {
+            throw new HttpsError('failed-precondition', 'El combinado cambió. Vuelve a abrir el editor.');
+        }
+        const current = comboSnap.data() || {};
+        const next = { ...current, ...patch };
+        if (next.id !== id || (role.role === 'manager' && role.store !== 'all'
+            && (next.store !== role.store || (comboSnap.exists && current.store !== role.store)))) {
+            throw new HttpsError('permission-denied', 'El combinado pertenece a otra sucursal.');
+        }
+        const conflicted = Object.keys(patch).some(key =>
+            !isDeepStrictEqual(current[key], expected[key]) && !isDeepStrictEqual(current[key], patch[key]));
+        if (!create && conflicted) throw new HttpsError('aborted', 'El combinado cambió. Vuelve a abrir el editor.');
+        if (!Array.isArray(next.components) || !next.components.length || next.components.length > 100) {
+            throw new HttpsError('invalid-argument', 'Agrega componentes válidos al combinado.');
+        }
+        const ids = new Set<string>();
+        for (const part of next.components) {
+            if (!exactObject(part) || typeof part.inventoryItemId !== 'string'
+                || !/^[A-Za-z0-9_-]{1,150}$/.test(part.inventoryItemId) || ids.has(part.inventoryItemId)
+                || typeof part.quantity !== 'number' || !Number.isSafeInteger(part.quantity) || part.quantity < 1
+                || typeof part.requiresWheelSize !== 'boolean') {
+                throw new HttpsError('invalid-argument', 'Cada componente debe ser único y usar una cantidad entera positiva.');
+            }
+            ids.add(part.inventoryItemId);
+        }
+        const items = await tx.getAll(...[...ids].map(itemId => db.doc('inventory/' + itemId)));
+        for (const [index, snap] of items.entries()) {
+            const item = snap.data() as CatalogItem | undefined;
+            const part = next.components[index];
+            if (!item?.active || (item.store && item.store !== 'all' && item.store !== next.store)
+                || Boolean(item.hasWheelSizes) !== part.requiresWheelSize
+                || (item.hasWheelSizes && !item.wheelSizes?.length)) {
+                throw new HttpsError('failed-precondition', 'Revisa el producto, la sucursal y los aros de cada componente.');
+            }
+            const stock = item.hasWheelSizes ? item.wheelSizes!.reduce((sum, wheel) => sum + Number(wheel.stock || 0), 0) : Number(item.stock || 0);
+            if ((part.quantity >= 3 || (stock > 1 && part.quantity === stock) || (stock > 0 && part.quantity > stock))
+                && acknowledgeUnusual !== true) {
+                throw new HttpsError('failed-precondition', 'Confirma expresamente las cantidades inusuales antes de guardar.');
+            }
+        }
+        if (comboSnap.exists && !isDeepStrictEqual(current.components, next.components)) {
+            const rentals = await tx.get(db.collection('rentals').where('productId', '==', id));
+            const verified: Array<{ ref: FirebaseFirestore.DocumentReference; snapshot: object }> = [];
+            for (const row of rentals.docs) {
+                if (!ACTIVE_STATUSES.includes(String(row.get('status'))) || row.get('comboDemandSnapshot')) continue;
+                const groupId = row.get('availabilityGroupId');
+                if (typeof groupId !== 'string' || !groupId) {
+                    throw new HttpsError('failed-precondition', 'Una reserva antigua no tiene una proyección verificable.');
+                }
+                const [group, slots] = await Promise.all([
+                    tx.get(db.collection('rentals').where('availabilityGroupId', '==', groupId)),
+                    tx.get(db.collection('rentals_busy_slots').where('availabilityGroupId', '==', groupId)),
+                ]);
+                const active = group.docs.filter(doc => ACTIVE_STATUSES.includes(String(doc.get('status'))));
+                if (active.filter(doc => doc.get('productType') === 'combo').length !== 1) {
+                    throw new HttpsError('failed-precondition', 'Hay varios combinados históricos en la misma reserva. Se requiere conciliación.');
+                }
+                const legacyParts = current.components as Combo['components'];
+                const legacyItems = await tx.getAll(...legacyParts.map(part => db.doc('inventory/' + part.inventoryItemId)));
+                const catalog = legacyItems.map(doc => ({ ...doc.data(), id: doc.id } as CatalogItem));
+                const units = rentalLinesDemands([{ ...row.data(), selectedAccessories: [] }], catalog, [{ ...current, id } as Combo]);
+                const required = new Set(legacyParts.map(part => part.inventoryItemId));
+                const evidenceMatches = units.length === legacyParts.length && units.every(unit => {
+                    const item = catalog.find(entry => entry.id === unit.itemId);
+                    const selections = row.get('componentSelections');
+                    const wheelVerified = !item?.hasWheelSizes || (Array.isArray(selections)
+                        && selections.some(selection => selection.inventoryItemId === unit.itemId && selection.wheelSize === unit.wheelSize));
+                    return wheelVerified && slots.docs.filter(slot => slot.get('itemId') === unit.itemId).length === 1
+                        && slots.docs.some(slot => slot.get('itemId') === unit.itemId && slot.get('quantity') === unit.quantity
+                            && (slot.get('wheelSize') || '') === (unit.wheelSize || ''));
+                });
+                if (!evidenceMatches || active.some(doc => doc.id !== row.id
+                    && (required.has(doc.get('productId')) || (doc.get('selectedAccessories') || []).some((accessory: { itemId: string }) => required.has(accessory.itemId))))) {
+                    throw new HttpsError('failed-precondition', 'La proyección histórica no permite aislar los componentes. Se requiere conciliación.');
+                }
+                const snapshot = { version: 1 as const, productId: id, capturedAt: new Date().toISOString(), units, evidence: 'busy-slots', groupId };
+                resizeComboDemand(snapshot, Number(row.get('quantity')), Number(row.get('quantity')));
+                verified.push({ ref: row.ref, snapshot });
+            }
+            for (const entry of verified) tx.update(entry.ref, { comboDemandSnapshot: entry.snapshot });
+        }
+        if (create) tx.create(comboRef, next);
+        else tx.update(comboRef, patch);
+        tx.create(auditRef, { comboId: id, actorUid: uid, before: current.components || [], after: next.components, at: FieldValue.serverTimestamp() });
+    });
+    return { ok: true };
 });

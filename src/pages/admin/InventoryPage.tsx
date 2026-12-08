@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Search, Plus, Edit, Trash2, Image as ImageIcon, Bike, Wrench, Layers, X, Settings, GripVertical, ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useStore } from '@/context/StoreContext';
 import type { InventoryItem, ComboProduct, WheelSizeEntry, ComboComponent } from '@/context/StoreContext';
-import { getRentalInventoryDemands, findComboComponentItem } from '@/lib/rentalAvailability';
+import { getRentalInventoryDemands, findComboComponentItem, getComboAvailabilityDiagnostics } from '@/lib/rentalAvailability';
 import { validateComboComponentLink } from '@/lib/comboComponentLink';
 import { describeComboAvailabilityIssue } from '@/lib/comboAvailabilityStatus';
 import { InventoryDraftConflictError, createInventoryDraftPatch, getInventoryContentFieldsToClear, rebaseInventoryDraftAfterConflict, type WheelSizeDraftConflict } from '@/lib/inventoryDraft';
@@ -490,6 +490,23 @@ export default function InventoryPage() {
         }
       }
     }
+    let acknowledgeUnusual = false;
+    if (modal.type === 'combo' && 'components' in editItem && (modal.mode === 'add'
+      || JSON.stringify(editItem.components) !== JSON.stringify((editBaseline as Partial<ComboProduct> | undefined)?.components))) {
+      const unusual = editItem.components.flatMap((part: ComboComponent) => {
+        const item = inventory.find(candidate => candidate.id === part.inventoryItemId);
+        if (!item) return [];
+        const stock = item.hasWheelSizes
+          ? (item.wheelSizes || []).reduce((sum, wheel) => sum + Number(wheel.stock || 0), 0)
+          : Number(item.stock || 0);
+        return part.quantity >= 3 || (stock > 1 && part.quantity === stock) || (stock > 0 && part.quantity > stock)
+          ? [item.name + ': ' + part.quantity + ' por alquiler, ' + stock + ' en existencias'] : [];
+      });
+      if (unusual.length) {
+        acknowledgeUnusual = window.confirm('Confirma las cantidades que se consumirán en cada alquiler. ' + unusual.join(' · '));
+        if (!acknowledgeUnusual) return;
+      }
+    }
     const draft = normalizeInventoryDraft(editItem);
     const fieldsToClear = modal.mode === 'edit'
       ? getInventoryContentFieldsToClear(editBaseline || {}, draft)
@@ -502,12 +519,12 @@ export default function InventoryPage() {
     setSavingDraft(true);
     try {
       if (modal.mode === 'add') {
-        if (modal.type === 'combo') await addCombo(draft);
+        if (modal.type === 'combo') await addCombo(draft, acknowledgeUnusual);
         else await addInventoryItem(draft);
       } else {
         const patch = createInventoryDraftPatch(editBaseline || {}, draft);
         if (Object.keys(patch).length > 0) {
-          if (modal.type === 'combo') await updateCombo(draft.id, patch, editBaseline);
+          if (modal.type === 'combo') await updateCombo(draft.id, patch, editBaseline, acknowledgeUnusual);
           else await updateInventoryItem(draft.id, patch, editBaseline);
         }
       }
@@ -1211,6 +1228,17 @@ export default function InventoryPage() {
                         </Button>
                       </div>
                       {editItem.components.length === 0 && <p className="text-center py-4 text-white/20 text-xs font-bold">Agrega al menos un componente</p>}
+                      {editItem.components.length > 0 && editItem.components.every((part: ComboComponent) =>
+                        part.inventoryItemId && Number.isSafeInteger(part.quantity) && part.quantity > 0) && (() => {
+                        const report = getComboAvailabilityDiagnostics({ inventory, combos, rentals, combo: editItem });
+                        return <section aria-label="Vista previa de composición" className="rounded-lg bg-black/30 p-3 text-sm text-white/80">
+                          <p className="font-bold">Consumo por alquiler</p>
+                          <ul>{editItem.components.map((part: ComboComponent, index: number) =>
+                            <li key={index}>{part.quantity} × {inventory.find(item => item.id === part.inventoryItemId)?.name || part.inventoryItemId}</li>)}</ul>
+                          <p className="mt-2">Capacidad calculada actual: {report.available}</p>
+                          {report.bottleneckReason && <p className="text-brand-yellow">{report.bottleneckReason}</p>}
+                        </section>;
+                      })()}
                       {editItem.components.map((comp:ComboComponent, idx:number) => {
                         const selectedItem = inventory.find(i=>i.id===comp.inventoryItemId);
                         const comboStore = String(('store' in editItem ? editItem.store : undefined) || 'all');
@@ -1230,6 +1258,11 @@ export default function InventoryPage() {
                               <span className="block text-center text-[9px] font-black text-white/55 uppercase">Unidades por combo</span>
                               <Input aria-label={`Cantidad componente ${idx + 1}`} type="number" min={1} value={toEditableNumber(comp.quantity)} onChange={e=>updateComponent(idx,{quantity:e.target.value === '' ? '' as any : Number(e.target.value)})} className="h-10 w-full min-w-0 rounded-xl border-white/10 bg-black/20 px-2 text-center font-black text-brand-yellow" />
                             </label>
+                            {selectedItem && <p className="col-span-full text-xs text-white/70">
+                              Existencias registradas: {selectedItem.hasWheelSizes
+                                ? (selectedItem.wheelSizes || []).reduce((sum, wheel) => sum + Number(wheel.stock || 0), 0)
+                                : Number(selectedItem.stock || 0)}. Cada alquiler utiliza {comp.quantity || '—'}.
+                            </p>}
                             {selectedItem?.hasWheelSizes && <span className="min-w-0 text-xs text-brand-yellow">
                               Aros del producto: {selectedItem.wheelSizes?.map(wheel => wheel.size).join(', ') || 'sin configurar'}. Se elige al alquilar.
                             </span>}

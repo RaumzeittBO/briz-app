@@ -101,6 +101,7 @@ export function getRentalInventoryDemands(
         productId: string;
         quantity: number;
         selectedWheelSize?: string;
+        comboDemandSnapshot?: import('../../functions/src/domain').ComboDemandSnapshot;
         componentSelections?: ComponentSelection[];
     },
     inventory: InventoryItem[],
@@ -118,6 +119,7 @@ export function getRentalInventoryDemands(
         return [{ itemId: rental.productId, wheelSize: ws, quantity: qty }];
     }
 
+    if (rental.comboDemandSnapshot) return rental.comboDemandSnapshot.units;
     const combo = combos.find(c => c.id === rental.productId);
     if (!combo) return [];
 
