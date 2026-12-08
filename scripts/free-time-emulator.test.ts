@@ -606,7 +606,14 @@ try {
     await page.getByRole('dialog').filter({hasText: 'Movimiento de caja'}).waitFor({state: 'visible'});
     const visualRows = await Promise.all(visualGroup.sessionIds.map(id => adminDb.doc('rentals/' + id).get()));
     assert.deepEqual(visualRows.map(row => row.get('status')), ['delivered', 'returned']);
-    report('Playwright grupo Tiempo Libre: selección independiente y devolución parcial en móvil y escritorio');
+    const groupPaymentDialog = page.getByRole('dialog').filter({hasText: 'Movimiento de caja'});
+    await groupPaymentDialog.getByLabel('Importe (Bs.)').fill('10');
+    await groupPaymentDialog.getByRole('button', {name: 'Guardar movimiento'}).click();
+    const groupReceipt = page.getByRole('dialog').filter({hasText: 'Comprobante · Tiempo Libre'});
+    await groupReceipt.getByText('El importe liquidado es parcial.', {exact: false}).waitFor();
+    assert.equal(await groupReceipt.getByText('Fixture ft-group-visual', {exact: true}).count(), 2);
+    await groupReceipt.getByRole('button', {name: 'Cerrar comprobante'}).click();
+    report('Playwright grupo Tiempo Libre: relojes, devolución parcial y comprobante consolidado en móvil y escritorio');
     report('Playwright Nuevo Alquiler → Tiempo Libre → teléfono/custodia → devolución/liquidación → QR → comprobante');
     report('Responsive Playwright 390x844 and 1280x900: inicio, cronómetro, devolución, abono QR y saldo verificados');
   } finally {
