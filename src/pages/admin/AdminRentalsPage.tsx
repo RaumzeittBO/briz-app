@@ -377,7 +377,7 @@ export default function AdminRentalsPage() {
   const [paymentReason, setPaymentReason] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [optimisticPaymentMovements, setOptimisticPaymentMovements] = useState<RentalPaymentMovement[]>([]);
-  const paymentIdempotencyKeyRef = useRef('');
+  const paymentAttemptRef = useRef<{ fingerprint: string; actualAt: string; idempotencyKey: string } | null>(null);
   const actionLockRef = useRef(new Set<string>());
   const [busyActionByGroup, setBusyActionByGroup] = useState<Record<string, string>>({});
 
@@ -749,7 +749,7 @@ export default function AdminRentalsPage() {
     setPaymentReference('');
     setPaymentReason('');
     setPaymentConfirmed(false);
-    paymentIdempotencyKeyRef.current = crypto.randomUUID().replaceAll('-', '');
+    paymentAttemptRef.current = null;
   };
 
   const handleRecordPaymentMovement = async () => {
@@ -761,13 +761,17 @@ export default function AdminRentalsPage() {
         const payable = group.freeTimeMode && group.items.find(item =>
           item.freeTimeState === 'closed' && Number(item.total) > 0
           && ['settled', 'excess_review'].includes(String(item.freeTimePricing?.status || '')));
-        const paymentInput = {
+        const paymentData = {
           rentalIds: payable ? [payable.id] : group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
-          actualAt: new Date().toISOString(), idempotencyKey: paymentIdempotencyKeyRef.current,
           ...(paymentReference ? { referenceMovementId: paymentReference } : {}), ...(paymentReason.trim() ? { reason: paymentReason.trim() } : {}),
           ...(paymentType === 'receipt' && paymentMethod !== 'Efectivo' ? { confirmedReceived: paymentConfirmed } : {}),
           ...(paymentType !== 'receipt' ? { confirmed: paymentConfirmed } : {}),
         };
+        const fingerprint = JSON.stringify(paymentData);
+        if (paymentAttemptRef.current?.fingerprint !== fingerprint) {
+          paymentAttemptRef.current = { fingerprint, actualAt: new Date().toISOString(), idempotencyKey: crypto.randomUUID().replaceAll('-', '') };
+        }
+        const paymentInput = { ...paymentData, actualAt: paymentAttemptRef.current.actualAt, idempotencyKey: paymentAttemptRef.current.idempotencyKey };
         movementRecorded = group.freeTimeMode
           ? await recordFreeTimePayment(paymentInput)
           : await recordRentalPaymentMovement(paymentInput);
