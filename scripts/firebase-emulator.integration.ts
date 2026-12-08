@@ -1744,6 +1744,45 @@ try {
     const restored = await adminDb.doc('inventory/grouped-walk-in-bike').get();
     assert.deepEqual(restored.get('wheelSizes').map(wheel => wheel.stock), [3, 2]);
     pass('Grouped walk-in supports independently returning bikes without changing the shared reservation or price');
+
+    const groupedComboId = 'grouped-walk-in-combo';
+    const groupedAccessoryId = 'grouped-walk-in-basket';
+    await adminDb.doc('inventory/' + groupedAccessoryId).set({
+        name: 'Walk-in basket', itemType: 'accessory', active: true, stock: 2, hasWheelSizes: false,
+    });
+    await adminDb.doc('combos/' + groupedComboId).set({
+        id: groupedComboId, name: 'Walk-in combo', active: true, availableForRental: true, price1Hour: 30,
+        components: [
+            { inventoryItemId: 'grouped-walk-in-bike', quantity: 1, requiresWheelSize: true },
+            { inventoryItemId: groupedAccessoryId, quantity: 1, requiresWheelSize: false },
+        ],
+    });
+    const comboNow = new Date();
+    const walkInCombo = await call<{ rentalIds: string[]; total: number }>(userA.functions, 'createRentalGroup', {
+        adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true, adminCustomerPhone: '+59170000994',
+        idempotencyKey: 'group_combo_walkin_' + crypto.randomUUID(),
+        date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(comboNow),
+        pickupTime: new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' }).format(comboNow),
+        duration: '1 hora', paymentMethod: 'Efectivo',
+        lines: [{ productId: groupedComboId, productType: 'combo', quantity: 2, wheelSize: '26' }],
+        adminUnitCustody: [{ type: 'physical', note: 'Sobre A' }, { type: 'physical', note: 'Sobre B' }],
+    });
+    assert.equal(walkInCombo.rentalIds.length, 2);
+    assert.equal(walkInCombo.total, 60);
+    for (const id of walkInCombo.rentalIds) {
+        const row = await adminDb.doc('rentals/' + id).get();
+        assert.deepEqual(row.get('comboDemandSnapshot.units').map(part => part.quantity), [1, 1]);
+    }
+    const comboAction = (action: string, rentalIds = walkInCombo.rentalIds) =>
+        call(userA.functions, 'adminRentalAction', { action, rentalIds, damagedUnits: 0, documentReturned: true });
+    await comboAction('confirm');
+    await comboAction('deliver');
+    await comboAction('return', [walkInCombo.rentalIds[0]]);
+    assert.equal((await adminDb.doc('inventory/' + groupedAccessoryId).get()).get('stock'), 1);
+    assert.equal((await adminDb.doc('rentals/' + walkInCombo.rentalIds[1]).get()).get('documentCustodyStatus'), 'held');
+    await comboAction('return', [walkInCombo.rentalIds[1]]);
+    assert.equal((await adminDb.doc('inventory/' + groupedAccessoryId).get()).get('stock'), 2);
+    pass('Grouped combos preserve per-unit component snapshots, shared stock and individual document custody');
 } finally {
     clients.forEach(({ app }) => void import('firebase/app').then(({ deleteApp }) => deleteApp(app)));
     await adminApp.delete();
