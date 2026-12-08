@@ -1470,6 +1470,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
                 ...customerFields,
                 ...(unitCustody ? custodyFields(isBikeLine(line) ? unitCustody[custodyIndex++] : { type: 'pending', note: '' }) : {}),
                 ...line,
+                ...(immediateManualEntry ? { groupUnitNumber: index + 1 } : {}),
                 productName: String(line.productName || ''),
                 productNameSnapshot: String(line.productNameSnapshot || ''),
                 ...(product?.store ? { store: product.store } : transactionRole?.role === 'manager' && transactionRole.store !== 'all' ? { store: transactionRole.store } : {}),
@@ -2075,7 +2076,7 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
             const configuredHourlyRate = Number(item.pricePerHour);
             const hourlyRateSnapshot = Number.isFinite(configuredHourlyRate) && configuredHourlyRate > 0 ? configuredHourlyRate : undefined;
             const rental: DocumentData = {
-                reservationCode, availabilityGroupId, freeTimeGroupId: rentalRefs[0].id, freeTimeMode: true, freeTimeState: 'active',
+                reservationCode, availabilityGroupId, groupUnitNumber: index + 1, freeTimeGroupId: rentalRefs[0].id, freeTimeMode: true, freeTimeState: 'active',
                 productType: 'single', productId: input.itemId, productName: item.name, productNameSnapshot: item.name,
                 quantity: 1, selectedWheelSize: input.wheelSize || '', date: localDate, pickupTime: localTime,
                 duration: 'Tiempo Libre', startTimestamp: nowMs, endTimestamp: Number.MAX_SAFE_INTEGER,

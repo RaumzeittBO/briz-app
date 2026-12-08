@@ -217,6 +217,9 @@ const getGroupedRentals = (rentalsList: Rental[]): GroupedRental[] => {
   });
   
   return Object.values(groups).map(group => {
+    if (group.items.every(item => typeof item.groupUnitNumber === 'number')) {
+      group.items.sort((left, right) => left.groupUnitNumber! - right.groupUnitNumber!);
+    }
     const delivered = group.items.find(item => ['delivered', 'Entregado'].includes(item.status));
     return delivered ? { ...group, status: delivered.status, returnedAt: undefined } : group;
   });
