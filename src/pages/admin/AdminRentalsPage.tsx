@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { generateAdminReplyWhatsAppLink } from '@/lib/whatsapp';
-import { associateManualRentalCustomer, finishFreeTimeRental, recordRentalPaymentMovement as recordFreeTimePayment, runAdminRentalAction, startFreeTimeRental, updateFreeTimeDocumentCustody, updateRentalGroup } from '@/lib/backend';
+import { associateManualRentalCustomer, finishFreeTimeRental, listFreeTimeRentals, recordRentalPaymentMovement as recordFreeTimePayment, runAdminRentalAction, startFreeTimeRental, updateFreeTimeDocumentCustody, updateRentalGroup } from '@/lib/backend';
 import { isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { getAccessoryAddonUnitPrice } from '@/lib/rentalPricing';
 import { getAvailableStockForInterval, getComboAvailabilityDiagnostics, type ComboAvailabilityReport } from '@/lib/rentalAvailability';
@@ -301,7 +301,7 @@ function ReservationAge({ createdAt }: { createdAt?: string }) {
   );
 }
 
-function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
+function FreeTimeClock({ startedAtMs, clockOffsetMs }: { startedAtMs?: number; clockOffsetMs: number }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
@@ -309,7 +309,7 @@ function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
   }, []);
   const startedAt = Number(startedAtMs);
   if (!Number.isFinite(startedAt) || startedAt <= 0) return <span className="font-mono tabular-nums">--:--:--</span>;
-  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const seconds = Math.max(0, Math.floor((now + clockOffsetMs - startedAt) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
@@ -330,6 +330,25 @@ export default function AdminRentalsPage() {
     bikeCategories,
     publicBusinessConfig
   } = useStore();
+
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const hasActiveFreeTime = rentals.some(rental => rental.freeTimeState === 'active');
+  useEffect(() => {
+    if (!hasActiveFreeTime) return;
+    let active = true;
+    const syncClock = async () => {
+      const sentAt = Date.now();
+      try {
+        const { serverNowMs } = await listFreeTimeRentals();
+        if (active && Number.isFinite(serverNowMs)) setClockOffsetMs(serverNowMs - (sentAt + Date.now()) / 2);
+      } catch {
+        // The displayed clock remains an estimate; the server settles the rental.
+      }
+    };
+    void syncClock();
+    const timer = window.setInterval(() => void syncClock(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [hasActiveFreeTime]);
 
   const paymentMethodsFor = (group: Pick<GroupedRental, 'items' | 'reservationCode' | 'id'>) => {
     const code = group.reservationCode || group.id;
@@ -2725,7 +2744,7 @@ export default function AdminRentalsPage() {
                     ))}
                   </div>
                   <p className="text-white/50 text-[10px] font-bold mt-1.5 uppercase">
-                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · {g.items.filter(item => item.freeTimeState === 'active').map((item, index) => <span key={item.id}> #{index + 1} <FreeTimeClock startedAtMs={item.startTimestamp} /></span>)} · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
+                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · {g.items.filter(item => item.freeTimeState === 'active').map((item, index) => <span key={item.id}> #{index + 1} <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={item.startTimestamp} /></span>)} · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
                   </p>
                 </div>
 
@@ -2826,7 +2845,7 @@ export default function AdminRentalsPage() {
                           setReturnPhysicalDocReturned(false);
                           setReturnSelectedIds(ids => returnModalGroup.freeTimeMode ? [item.id] : event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
                         }} />}
-                      <span>{label} · {canReturn ? 'Entregada' : item.status}{item.freeTimeMode && canReturn && <> · <FreeTimeClock startedAtMs={item.startTimestamp} /></>}</span>
+                      <span>{label} · {canReturn ? 'Entregada' : item.status}{item.freeTimeMode && canReturn && <> · <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={item.startTimestamp} /></>}</span>
                     </label>;
                   })}
                   {!returnModalGroup.freeTimeMode && returnSelectedIds.length < returnModalGroup.items.length &&
@@ -3231,7 +3250,7 @@ export default function AdminRentalsPage() {
                     <h4 className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">Custodia de identificación</h4>
                     {selected.items.map((row, index) => <section key={row.id} className="space-y-2 border-t border-white/10 pt-2">
                       <p className="text-xs font-bold text-white">{index + 1}. {row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
-                      {row.freeTimeState === 'active' && <FreeTimeClock startedAtMs={row.startTimestamp} />}
+                      {row.freeTimeState === 'active' && <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={row.startTimestamp} />}
                       {row.freeTimeState === 'closed' && <p className="text-xs text-white/70">Duración {formatElapsedHms(row.freeTimeElapsedMilliseconds)} · Bs. {(row.total || 0).toFixed(2)}</p>}
                       {row.documentCustodyNote && <p className="text-xs text-white/70">{row.documentCustodyNote}</p>}
                     <p className="text-xs text-white/70">Tipo: {row.documentCustodyType || 'pending'} · Estado: {row.documentCustodyStatus || 'pending'}</p>
@@ -3322,7 +3341,7 @@ export default function AdminRentalsPage() {
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">⌛ Duración</span>
-                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.freeTimeMode ? (selected.items[0]?.freeTimeState === 'active' ? <>En curso · <FreeTimeClock startedAtMs={selected.items[0]?.startTimestamp} /></> : formatElapsedHms(selected.items[0]?.freeTimeElapsedMilliseconds)) : selected.items[0]?.duration}</p>
+                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.freeTimeMode ? (selected.items[0]?.freeTimeState === 'active' ? <>En curso · <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={selected.items[0]?.startTimestamp} /></> : formatElapsedHms(selected.items[0]?.freeTimeElapsedMilliseconds)) : selected.items[0]?.duration}</p>
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">💳 Método Pago</span>
