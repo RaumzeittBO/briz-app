@@ -1,3 +1,4 @@
+import { splitBikeRentalLine } from './groupedRentalLines';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizedPhoneIdentity } from './phoneIdentity';
 import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
@@ -1431,7 +1432,12 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             } : {}),
         };
         const availabilityGroupId = digest(`${uid}:${input.idempotencyKey}`);
-        const groupDocs = rentalLines.map((line, index) => {
+        const storedLines = immediateManualEntry ? rentalLines.flatMap(line => {
+            const product = inventoryById.get(String(line.productId));
+            if (line.productType !== 'single' || product?.itemType !== 'bike') return [line];
+            return splitBikeRentalLine({ ...line, quantity: Number(line.quantity), total: Number(line.total) });
+        }) : rentalLines;
+        const groupDocs = storedLines.map((line, index) => {
             const id = `${reservationCode}_${String(index + 1).padStart(2, '0')}`;
             const product = line.productType === 'combo' ? comboById.get(String(line.productId)) : inventoryById.get(String(line.productId));
             const notes = [line.notes, input.transport?.address ? `Dirección: ${input.transport.address}` : '', manualNotes ? `[Manual] ${manualNotes}` : '', discountRate ? 'Descuento aplicado: 10%' : ''].filter(Boolean).join(' ');

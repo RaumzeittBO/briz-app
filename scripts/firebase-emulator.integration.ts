@@ -1708,6 +1708,41 @@ try {
     const after = await adminDb.collection('rentals').where('reservationCode', '>=', 'BRIZ-').get();
     assert.equal(after.size, before.size, 'Failed transaction must leave no partial rental rows.');
     pass('Insufficient stock rejects without partial reservation documents');
+
+    await adminDb.doc('inventory/grouped-walk-in-bike').set({
+        name: 'Grouped walk-in bike', itemType: 'bike', active: true, availableForRental: true,
+        hasWheelSizes: true, wheelSizes: [{ size: '26', stock: 3 }, { size: '27', stock: 2 }],
+        pricePerHour: 20, price1Hour: 20,
+    });
+    await adminDb.doc('_requestLimits/reservations_' + createHash('sha256').update(userA.uid).digest('hex')).delete();
+    const now = new Date();
+    const walkIn = await call<{ reservationCode: string; rentalIds: string[]; total: number }>(userA.functions, 'createRentalGroup', {
+        adminManual: true, adminCustomerPending: true, adminImmediateWalkIn: true,
+        idempotencyKey: 'grouped_walkin_' + crypto.randomUUID(),
+        date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(now),
+        pickupTime: new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' }).format(now),
+        duration: '1 hora', paymentMethod: 'Efectivo',
+        lines: [
+            { productId: 'grouped-walk-in-bike', productType: 'single', quantity: 2, wheelSize: '26' },
+            { productId: 'grouped-walk-in-bike', productType: 'single', quantity: 1, wheelSize: '27' },
+        ],
+    });
+    assert.equal(walkIn.rentalIds.length, 3);
+    const rows = await Promise.all(walkIn.rentalIds.map(id => adminDb.doc('rentals/' + id).get()));
+    assert.deepEqual(rows.map(row => row.get('selectedWheelSize')), ['26', '26', '27']);
+    assert.ok(rows.every(row => row.get('quantity') === 1 && row.get('reservationCode') === walkIn.reservationCode));
+    assert.equal(rows.reduce((total, row) => total + Number(row.get('total')), 0), walkIn.total);
+    const groupedAction = (action: string, rentalIds = walkIn.rentalIds) =>
+        call(userA.functions, 'adminRentalAction', { action, rentalIds, damagedUnits: 0 });
+    await groupedAction('confirm');
+    await groupedAction('deliver');
+    await groupedAction('return', [walkIn.rentalIds[0]]);
+    const partlyReturned = await adminDb.doc('inventory/grouped-walk-in-bike').get();
+    assert.deepEqual(partlyReturned.get('wheelSizes').map(wheel => wheel.stock), [2, 1]);
+    await groupedAction('return', walkIn.rentalIds.slice(1));
+    const restored = await adminDb.doc('inventory/grouped-walk-in-bike').get();
+    assert.deepEqual(restored.get('wheelSizes').map(wheel => wheel.stock), [3, 2]);
+    pass('Grouped walk-in supports independently returning bikes without changing the shared reservation or price');
 } finally {
     clients.forEach(({ app }) => void import('firebase/app').then(({ deleteApp }) => deleteApp(app)));
     await adminApp.delete();
