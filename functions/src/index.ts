@@ -1,4 +1,5 @@
 import { distributeGroupedDiscount, splitBikeRentalLine } from './groupedRentalLines';
+import { validatePrivateDocumentImage } from './privateDocumentImage';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizedPhoneIdentity } from './phoneIdentity';
 import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
@@ -1007,14 +1008,9 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!Buffer.isBuffer(body) || body.length === 0 || body.length > 10 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(suppliedHash)
-        || createHash('sha256').update(body).digest('hex') !== suppliedHash) {
-        response.status(400).json({ error: 'El archivo debe pesar entre 1 byte y 10 MB.' }); return;
+    if (!validatePrivateDocumentImage(body, contentType, suppliedHash)) {
+        response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida de hasta 10 MB con una huella correcta.' }); return;
     }
-    const isJpeg = contentType === 'image/jpeg' && body.length >= 4 && body[0] === 0xff && body[1] === 0xd8 && body.at(-2) === 0xff && body.at(-1) === 0xd9;
-    const isPng = contentType === 'image/png' && body.length >= 8 && body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    const isWebp = contentType === 'image/webp' && body.length >= 12 && body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP';
-    if (!isJpeg && !isPng && !isWebp) { response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida.' }); return; }
 
     const roleRef = db.doc(`adminUsers/${uid}`);
     const customerRef = db.doc(`customers/${customerId}`);
@@ -1066,6 +1062,62 @@ export const uploadManualCustomerPrivateFile = onRequest({
         logger.error('Manual customer private upload failed', { uid, customerId, label, error });
         response.status(error instanceof HttpsError && error.code === 'already-exists' ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500)
             .json({ error: error instanceof Error ? error.message : 'No se pudo guardar el documento.' });
+    }
+});
+
+/** Store a group identity image privately; never expose its storage path to clients. */
+export const uploadRentalCustodyDocument = onRequest({
+    cors: [/^https:\/\/(?:[a-z0-9-]+\.)?briz\.com\.bo$/, /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/],
+}, async (request, response) => {
+    if (request.method !== 'POST') { response.status(405).json({ error: 'Método no permitido.' }); return; }
+    const token = String(request.headers.authorization || '').match(/^Bearer\s+(.+)$/i)?.[1];
+    let uid: string;
+    try { if (!token) throw new Error('missing token'); uid = (await getAuth().verifyIdToken(token)).uid; }
+    catch { response.status(401).json({ error: 'Inicia sesión para subir el documento.' }); return; }
+    const rentalId = cleanString(request.headers['x-rental-id'], 150);
+    const hash = cleanString(request.headers['x-file-sha256'], 64).toLowerCase();
+    const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const body = request.rawBody;
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || !validatePrivateDocumentImage(body, contentType, hash)) {
+        response.status(400).json({ error: 'Alquiler o imagen inválidos.' }); return;
+    }
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const rentalRef = db.doc(`rentals/${rentalId}`);
+    const [roleSnap, rentalSnap] = await Promise.all([roleRef.get(), rentalRef.get()]);
+    const role = roleSnap.data();
+    const rental = rentalSnap.data();
+    if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))
+        || !rentalSnap.exists || !rental?.reservationCode || !rental.store
+        || (role.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) {
+        response.status(403).json({ error: 'No tienes acceso a este alquiler.' }); return;
+    }
+    const group = String(rental.reservationCode);
+    const documentRef = db.collection('rentalPrivateDocuments').doc(digest(`${group}:${hash}`));
+    const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
+    const path = `rental-private-documents/${randomUUID()}.${extension}`;
+    const file = getStorage().bucket().file(path);
+    try {
+        await file.save(body, { resumable: false, metadata: { contentType, cacheControl: 'private, no-store' } });
+        await db.runTransaction(async tx => {
+            const [latestRole, latestRental, existing] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(documentRef)]);
+            const actor = latestRole.data();
+            const current = latestRental.data();
+            if (actor?.active !== true || !['admin', 'manager'].includes(String(actor.role)) || !current
+                || current.reservationCode !== group || current.store !== rental.store
+                || (actor.role === 'manager' && actor.store !== 'all' && actor.store !== current.store)) {
+                throw new HttpsError('permission-denied', 'No tienes acceso a este alquiler.');
+            }
+            if (existing.exists) throw new HttpsError('already-exists', 'Esta imagen ya fue registrada en el grupo.');
+            const at = Timestamp.now();
+            tx.create(documentRef, { reservationCode: group, rentalId, store: current.store, type: 'digital', status: 'held', storagePath: path, sha256: hash, registeredBy: uid, registeredAt: at, history: [] });
+            tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: documentRef.id, rentalId, reservationCode: group, store: current.store, actorUid: uid, action: 'uploaded', at });
+        });
+        response.status(201).json({ ok: true, documentId: documentRef.id });
+    } catch (error) {
+        await file.delete({ ignoreNotFound: true }).catch(() => undefined);
+        const status = error instanceof HttpsError && error.code === 'already-exists' ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500;
+        logger.error('Rental custody upload failed', { uid, rentalId, code: error instanceof HttpsError ? error.code : 'internal' });
+        response.status(status).json({ error: status === 409 ? 'Esta imagen ya fue registrada en el grupo.' : status === 403 ? 'No tienes acceso a este alquiler.' : 'No se pudo guardar el documento.' });
     }
 });
 
