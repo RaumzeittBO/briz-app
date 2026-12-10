@@ -427,6 +427,7 @@ export default function AdminRentalsPage() {
   const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('pendiente');
   const [newRentalDocumentCustody, setNewRentalDocumentCustody] = useState('');
   const [unitDocuments, setUnitDocuments] = useState<Record<string, { type: 'physical' | 'digital' | 'pending' | 'exception'; note: string }>>({});
+  const [unitDocumentFiles, setUnitDocumentFiles] = useState<Record<string, File>>({});
   const [newRentalQuickPhone, setNewRentalQuickPhone] = useState('');
   const [newRentalQuickName, setNewRentalQuickName] = useState('');
   const [newRentalStore, setNewRentalStore] = useState('');
@@ -1179,8 +1180,16 @@ export default function AdminRentalsPage() {
       ? customers.find(customer => customer.id === newRentalSelectedCustomerId)
       : undefined;
     const perBikeCustody = custodyUnits.length > 1
-      ? custodyUnits.map(unit => unitDocuments[unit.key] || {type: 'pending' as const, note: ''}) : undefined;
-    const needsPrivateDocument = newRentalDocumentType === 'digital' || perBikeCustody?.some(doc => doc.type === 'digital');
+      ? custodyUnits.map(unit => {
+        const document = unitDocuments[unit.key] || {type: 'pending' as const, note: ''};
+        return document.type === 'digital' ? { type: 'pending' as const, note: document.note } : document;
+      }) : undefined;
+    const digitalUnits = newRentalFlow === 'immediate' && custodyUnits.length > 1
+      ? custodyUnits.map((unit, index) => ({ unit, index })).filter(({ unit }) => unitDocuments[unit.key]?.type === 'digital') : [];
+    if (digitalUnits.some(({ unit }) => !unitDocumentFiles[unit.key])) {
+      alert('Adjunta una fotografía para cada documento digital seleccionado.'); return;
+    }
+    const needsPrivateDocument = newRentalDocumentType === 'digital';
     if (needsPrivateDocument && !selectedCustomer) {
       alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
     }
@@ -1217,6 +1226,12 @@ export default function AdminRentalsPage() {
         const idempotencyKey = saved?.fingerprint === fingerprint && saved.key ? saved.key : `ft_${crypto.randomUUID().replaceAll('-', '')}`;
         sessionStorage.setItem(key, JSON.stringify({ fingerprint, key: idempotencyKey }));
         const result = await startFreeTimeRental({ ...draft, idempotencyKey });
+        for (const { unit, index } of digitalUnits) {
+          const rentalId = result.sessionIds?.[index] || (index === 0 ? result.sessionId : '');
+          if (!rentalId) throw new Error('La operación fue creada, pero no se encontró la bicicleta para adjuntar su documento. Reintenta sin cambiar los datos.');
+          try { await uploadRentalCustodyDocument(rentalId, unitDocumentFiles[unit.key]); }
+          catch (error) { throw new Error(`El grupo ${result.reservationCode} ya fue creado. No se guardó el documento de la bicicleta ${index + 1}: ${error instanceof Error ? error.message : 'error de carga'}. Corrige el archivo y reintenta sin cambiar la operación.`); }
+        }
         sessionStorage.removeItem(key);
         setNewRentalModalOpen(false);
         if (!selectedCustomer) {
@@ -1316,6 +1331,12 @@ export default function AdminRentalsPage() {
       const paymentActualAt = saved?.fingerprint === fingerprint && saved.paymentActualAt ? saved.paymentActualAt : new Date().toISOString();
       sessionStorage.setItem(storageKey, JSON.stringify({ fingerprint, key: idempotencyKey, paymentActualAt }));
       const result = await createRentalGroup({ ...booking, idempotencyKey });
+      for (const { unit, index } of digitalUnits) {
+        const rentalId = result.rentalIds[index];
+        if (!rentalId) throw new Error('La reserva fue creada, pero no se encontró la bicicleta para adjuntar su documento. Reintenta sin cambiar los datos.');
+        try { await uploadRentalCustodyDocument(rentalId, unitDocumentFiles[unit.key]); }
+        catch (error) { throw new Error(`La reserva ${result.reservationCode} ya fue creada. No se guardó el documento de la bicicleta ${index + 1}: ${error instanceof Error ? error.message : 'error de carga'}. Corrige el archivo y reintenta sin cambiar la operación.`); }
+      }
 
       if (newRentalForm.paymentStatus === 'paid') {
         await recordRentalPaymentMovement({
@@ -1831,12 +1852,16 @@ export default function AdminRentalsPage() {
                 <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type}
                   onChange={event => setDocument({ type: event.target.value as (typeof unitDocuments)[string]['type'] })} className="min-w-0 rounded-lg bg-brand-charcoal p-2">
                   <option value="pending">Pendiente</option><option value="physical">Físico</option>
-                  <option value="digital" disabled={!newRentalSelectedCustomerId || custodyUnits.some(candidate => candidate.key !== unit.key && unitDocuments[candidate.key]?.type === 'digital')}>Digital del cliente</option>
+                  <option value="digital">Fotografía digital privada</option>
                   <option value="exception">Excepción justificada</option>
                 </select>
                 <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)}
                   placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'}
                   maxLength={100} value={value.note} onChange={event => setDocument({ note: event.target.value })} />
+                {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
+                  const file = event.target.files?.[0];
+                  setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
+                }} />}
               </div>;
             })}
           </fieldset>}
@@ -1844,6 +1869,24 @@ export default function AdminRentalsPage() {
             <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
           </label>
         </section>}
+
+        {!isFreeTime && newRentalFlow === 'immediate' && custodyUnits.length > 1 && <fieldset className="space-y-2 rounded-2xl border border-white/10 p-4 text-xs text-white">
+          <legend className="font-bold">Custodia por bicicleta</legend>
+          {custodyUnits.map((unit, index) => {
+            const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
+            return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
+              <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
+              <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type} className="min-w-0 rounded-lg bg-brand-charcoal p-2" onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, type: event.target.value as (typeof unitDocuments)[string]['type'] } }))}>
+                <option value="pending">Pendiente</option><option value="physical">Físico</option><option value="digital">Fotografía digital privada</option><option value="exception">Excepción justificada</option>
+              </select>
+              <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)} placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'} maxLength={100} value={value.note} onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, note: event.target.value } }))} />
+              {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
+                const file = event.target.files?.[0];
+                setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
+              }} />}
+            </div>;
+          })}
+        </fieldset>}
 
         {!isFreeTime && <div className="grid grid-cols-2 gap-3 pt-2">
           <label className="flex items-center gap-2 rounded-xl bg-black/25 p-3 text-xs font-bold text-white/70 cursor-pointer select-none border border-white/5 hover:border-white/10">
@@ -2446,6 +2489,7 @@ export default function AdminRentalsPage() {
               setIsFreeTime(false);
               setNewRentalDocumentType('pendiente');
               setUnitDocuments({});
+              setUnitDocumentFiles({});
               setNewRentalDocumentCustody('');
               setNewRentalQuickPhone('');
               setNewRentalQuickName('');
@@ -3282,11 +3326,18 @@ export default function AdminRentalsPage() {
                       }} />
                     </label>}
                     {row.rentalPrivateDocumentId && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      const popup = window.open('', '_blank');
+                      if (!popup) { alert('Permite ventanas emergentes para abrir el documento privado.'); return; }
+                      popup.opener = null;
                       setCustodySaving(true);
                       try {
                         const result = await httpsCallable<{ rentalId: string }, { url: string }>(functions, 'getRentalCustodyDocument')({ rentalId: row.id });
-                        window.open(result.data.url, '_blank', 'noopener,noreferrer');
-                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo abrir el documento.'); }
+                        if (result.data.url.startsWith('data:image/')) {
+                          const image = popup.document.createElement('img');
+                          image.alt = 'Documento privado'; image.style.maxWidth = '100%'; image.src = result.data.url;
+                          popup.document.body.appendChild(image);
+                        } else popup.location.href = result.data.url;
+                      } catch (error) { popup.close(); alert(error instanceof Error ? error.message : 'No se pudo abrir el documento.'); }
                       finally { setCustodySaving(false); }
                     }}>Ver documento privado</Button>}
                     {row.rentalPrivateDocumentId && row.documentCustodyStatus !== 'returned' && <Button size="sm" disabled={custodySaving} onClick={async () => {
@@ -3298,7 +3349,7 @@ export default function AdminRentalsPage() {
                       } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo cerrar la custodia.'); }
                       finally { setCustodySaving(false); }
                     }}>Cerrar custodia digital</Button>}
-                    {selected.freeTimeMode && <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2">
                       {(row.documentCustodyType === 'physical' ? [row.documentCustodyStatus === 'returned' ? 'held' : 'returned']
                         : ['digital', 'exception'].includes(String(row.documentCustodyType)) ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
                         const confirmed = nextStatus !== 'returned' || confirm('¿Confirmas que el documento físico fue devuelto al cliente?');
@@ -3312,7 +3363,7 @@ export default function AdminRentalsPage() {
                         } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo actualizar la custodia.'); }
                         finally { setCustodySaving(false); }
                       }} className="border border-white/10 bg-white/5 text-white hover:bg-white/10">{custodySaving ? 'Guardando…' : nextStatus === 'held' ? 'Registrar documento físico recibido' : nextStatus === 'returned' ? 'Marcar documento devuelto' : 'Verificar identificación digital'}</Button>)}
-                    </div>}
+                    </div>
                     {row.documentCustodyType === 'digital' && !row.rentalPrivateDocumentId && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
                     </section>)}
                     {selected.status === 'returned' && selected.items.some(row => row.documentCustodyStatus === 'held') &&

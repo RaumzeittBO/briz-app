@@ -97,7 +97,7 @@ try {
     total: index === 0 ? 20 : 0, amountPaid: 0, paymentStatus: 'unpaid' })));
   const stagedCash = { rentalIds: [stagedRefs[0].id], type: 'receipt', amount: 10, method: 'Efectivo',
     actualAt: new Date().toISOString(), idempotencyKey: `ft_${unique()}` };
-  await call('recordRentalPaymentMovement', stagedCash);
+  const stagedReceipt = await call<{ movementId: string }>('recordRentalPaymentMovement', stagedCash);
   assert.equal((await call<{ duplicate: boolean }>('recordRentalPaymentMovement', stagedCash)).duplicate, true);
   assert.equal((await stagedRefs[1].get()).get('paymentStatus'), 'unpaid');
   await stagedRefs[1].update({ freeTimeState: 'closed', freeTimePricing: { status: 'settled' }, total: 30 });
@@ -111,6 +111,17 @@ try {
   assert.equal(finalStaged.reduce((sum, row) => sum + row.get('total'), 0), 75);
   assert.equal(finalStaged.reduce((sum, row) => sum + row.get('amountPaid'), 0), 50);
   assert.equal((await adminDb.collection('rentalPaymentMovements').where('reservationCode', '==', stagedCode).get()).size, 2);
+  await assert.rejects(() => call('recordRentalPaymentMovement', { ...stagedCash, amount: 25.01, idempotencyKey: `ft_${unique()}` }), /saldo|supera/i);
+  const stagedRefund = { rentalIds: [stagedRefs[0].id], type: 'refund', amount: 5, method: 'Efectivo',
+    referenceMovementId: stagedReceipt.movementId, reason: 'Reembolso parcial autorizado', confirmed: true,
+    actualAt: new Date().toISOString(), idempotencyKey: `ft_${unique()}` };
+  await call('recordRentalPaymentMovement', stagedRefund);
+  assert.equal((await call<{ duplicate: boolean }>('recordRentalPaymentMovement', stagedRefund)).duplicate, true);
+  await call('recordRentalPaymentMovement', { ...stagedRefund, type: 'correction', amount: 2, reason: 'Corrección contable', idempotencyKey: `ft_${unique()}` });
+  await assert.rejects(() => call('recordRentalPaymentMovement', { ...stagedRefund, amount: 4, idempotencyKey: `ft_${unique()}` }), /supera|disponible/i);
+  const finalLedger = await adminDb.collection('rentalPaymentMovements').where('reservationCode', '==', stagedCode).get();
+  assert.equal(finalLedger.size, 4);
+  assert.equal(finalLedger.docs.filter(row => row.get('type') === 'refund')[0].get('amount'), 5);
   report('conciliación grupal escalonada: Bs 75 liquidado, Bs 50 abonado y Bs 25 pendiente');
   await adminDb.doc('customers/free-time-customer').set({ name: 'Cliente Emulator', phone: '+59170000001', ci: 'FT-TEST-1', store: 'Cochabamba' });
   await adminDb.doc('settings/public_business').set({ hours: Object.fromEntries(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((day) => [day, { closed: false, open: '00:00', close: '23:59' }])) });
@@ -617,13 +628,13 @@ try {
     await page.getByPlaceholder('Buscar por cliente, código...').fill(visualGroup.reservationCode);
     const groupDetails = page.getByRole('button', { name: 'Ver detalles de ' + visualGroup.reservationCode });
     const groupRow = groupDetails.locator('xpath=..').locator('xpath=..');
-    for (const width of [390, 1280]) {
-      await page.setViewportSize({ width, height: 900 });
+    for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
+      await page.setViewportSize({ width, height });
       await groupRow.getByRole('button', { name: 'Devolver' }).click();
       const dialog = page.getByRole('dialog');
       assert.equal(await dialog.getByRole('radio').count(), 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
-      if (width === 390) await page.keyboard.press('Escape');
+      if (width !== 1280) await page.keyboard.press('Escape');
     }
     await page.getByRole('dialog').getByRole('radio').nth(1).check();
     await page.getByRole('dialog').getByRole('button', { name: 'Confirmar Devolución y Cerrar' }).click();
@@ -637,7 +648,7 @@ try {
     await groupReceipt.getByText('El importe liquidado es parcial.', {exact: false}).waitFor();
     assert.equal(await groupReceipt.getByText('Fixture ft-group-visual', {exact: true}).count(), 2);
     await groupReceipt.getByRole('button', {name: 'Cerrar comprobante'}).click();
-    report('Playwright grupo Tiempo Libre: relojes, devolución parcial y comprobante consolidado en móvil y escritorio');
+    report('Playwright grupo Tiempo Libre: devolución en seis tamaños, relojes y comprobante consolidado');
     report('Playwright Nuevo Alquiler → Tiempo Libre → teléfono/custodia → devolución/liquidación → QR → comprobante');
     report('Responsive Playwright 390x844 and 1280x900: inicio, cronómetro, devolución, abono QR y saldo verificados');
   } finally {

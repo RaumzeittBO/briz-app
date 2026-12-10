@@ -1157,7 +1157,12 @@ export const getRentalCustodyDocument = onCall(callable(), async request => {
             store: rental.store, actorUid: uid, action: 'access_requested', at: Timestamp.now() });
         return { path: data.storagePath as string };
     });
-    const [url] = await getStorage().bucket().file(result.path).getSignedUrl({ action: 'read', expires: Date.now() + 60_000 });
+    const file = getStorage().bucket().file(result.path);
+    if (process.env.FUNCTIONS_EMULATOR === 'true' && process.env.FIREBASE_STORAGE_EMULATOR_HOST) {
+        const [[bytes], [metadata]] = await Promise.all([file.download(), file.getMetadata()]);
+        return { url: `data:${metadata.contentType || 'image/jpeg'};base64,${bytes.toString('base64')}`, expiresInSeconds: 60 };
+    }
+    const [url] = await file.getSignedUrl({ action: 'read', expires: Date.now() + 60_000, version: 'v4' });
     return { url, expiresInSeconds: 60 };
 });
 
@@ -2382,7 +2387,6 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
 
 /** Explicit, audited changes to private identity-document custody after delivery. */
 export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) => {
-    requireFreeTimeRuntime();
     const { uid } = requireAuth(request);
     if (!exactObject(request.data) || Object.keys(request.data).some((key) => !['sessionId', 'status', 'idempotencyKey'].includes(key))) {
         throw new HttpsError('invalid-argument', 'Los datos de custodia no son válidos.');
@@ -2402,7 +2406,7 @@ export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) 
         const [roleSnap, rentalSnap, requestSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(requestRef)]);
         const role = roleSnap.data();
         requireRentalAdmin(role);
-        if (!rentalSnap.exists || rentalSnap.get('freeTimeMode') !== true) throw new HttpsError('not-found', 'No se encontró la sesión Tiempo Libre.');
+        if (!rentalSnap.exists) throw new HttpsError('not-found', 'No se encontró el alquiler.');
         const rental = rentalSnap.data()!;
         if (role?.role === 'manager' && role.store !== 'all' && rental.store !== role.store) throw new HttpsError('permission-denied', 'La sesión pertenece a otra sucursal.');
         if (requestSnap.exists) {
@@ -2410,6 +2414,9 @@ export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) 
             return { duplicate: true, status: rental.documentCustodyStatus || 'pending' };
         }
         const currentType = String(rental.documentCustodyType || 'pending');
+        if (status === 'returned' && (currentType !== 'physical' || rental.documentCustodyStatus !== 'held')) {
+            throw new HttpsError('failed-precondition', 'Solo se puede devolver un documento físico recibido y todavía en custodia.');
+        }
         if ((status === 'held' || status === 'returned') && !['physical', 'pending'].includes(currentType)
             || status === 'verified' && !['digital', 'pending'].includes(currentType)
             || status === 'pending' && currentType !== 'pending') {
