@@ -842,6 +842,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                         selectedWheelSize: String(slot.wheelSize || ''),
                         duration: `${durationHours} horas`, date, pickupTime, endTime,
                         startTimestamp: startMs, endTimestamp: endMs,
+                        freeTimeMode: slot.openEnded === true || endMs > dateLimit,
                         total: 0, paymentMethod: '', paymentStatus: 'unpaid' as const,
                         notes: '', status: String(slot.status || 'pending') as Rental['status'],
                         createdAt: '', updatedAt: '',
