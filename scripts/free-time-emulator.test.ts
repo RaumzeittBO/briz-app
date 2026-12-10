@@ -736,11 +736,12 @@ try {
     const groupPaymentDialog = page.getByRole('dialog').filter({hasText: 'Movimiento de caja'});
     for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
       await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
       await groupPaymentDialog.getByLabel('Importe (Bs.)').focus();
       await groupPaymentDialog.getByLabel('Importe (Bs.)').scrollIntoViewIfNeeded();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, `Payment fits ${width}x${height}`);
       const box = await groupPaymentDialog.boundingBox();
-      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Payment dialog is visible at ${width}x${height}`);
+      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Payment dialog is visible at ${width}x${height}: ${JSON.stringify(box)}`);
     }
     await groupPaymentDialog.getByLabel('Importe (Bs.)').fill('10');
     await groupPaymentDialog.getByRole('button', {name: 'Guardar movimiento'}).click();
