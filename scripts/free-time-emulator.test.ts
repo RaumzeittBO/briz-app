@@ -725,8 +725,9 @@ try {
     await groupReceipt.getByText('El importe liquidado es parcial.', {exact: false}).waitFor();
     for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
       await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
       const box = await groupReceipt.boundingBox();
-      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Receipt dialog is visible at ${width}x${height}`);
+      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Receipt dialog is visible at ${width}x${height}: ${JSON.stringify(box)}`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, `Receipt fits ${width}x${height}`);
     }
     assert.equal(await groupReceipt.getByText('Fixture ft-group-visual', {exact: true}).count(), 2);
