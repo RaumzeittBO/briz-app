@@ -1158,12 +1158,18 @@ export const getRentalCustodyDocument = onCall(callable(), async request => {
         return { path: data.storagePath as string };
     });
     const file = getStorage().bucket().file(result.path);
-    if (process.env.FUNCTIONS_EMULATOR === 'true' && process.env.FIREBASE_STORAGE_EMULATOR_HOST) {
-        const [[bytes], [metadata]] = await Promise.all([file.download(), file.getMetadata()]);
-        return { url: `data:${metadata.contentType || 'image/jpeg'};base64,${bytes.toString('base64')}`, expiresInSeconds: 60 };
+    try {
+        if (process.env.FUNCTIONS_EMULATOR === 'true' && process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Emulator cannot sign');
+        const [url] = await file.getSignedUrl({ action: 'read', expires: Date.now() + 60_000, version: 'v4' });
+        return { url, expiresInSeconds: 60 };
+    } catch {
+        const [metadata] = await file.getMetadata();
+        if (Number(metadata.size) > 2 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(String(metadata.contentType))) {
+            throw new HttpsError('failed-precondition', 'No se puede visualizar el archivo sin acceso de firma configurado.');
+        }
+        const [bytes] = await file.download();
+        return { url: `data:${metadata.contentType};base64,${bytes.toString('base64')}`, expiresInSeconds: 60 };
     }
-    const [url] = await file.getSignedUrl({ action: 'read', expires: Date.now() + 60_000, version: 'v4' });
-    return { url, expiresInSeconds: 60 };
 });
 
 /** Close one digital custody record without changing other units or deleting evidence. */
@@ -2718,7 +2724,8 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
             }
             groupHasOpenUnits = sessionGroup.docs.some(doc => doc.get('freeTimeState') !== 'closed');
             const payable = sessionGroup.docs.filter(doc => doc.get('freeTimeState') === 'closed'
-                && ['settled', 'excess_review'].includes(doc.get('freeTimePricing.status')) && Number(doc.get('total')) > 0);
+                && ['settled', 'excess_review'].includes(doc.get('freeTimePricing.status')) && Number(doc.get('total')) > 0)
+                .sort((a, b) => (Number(a.get('freeTimeClosedAtMs')) || 0) - (Number(b.get('freeTimeClosedAtMs')) || 0) || a.id.localeCompare(b.id));
             rows = payable.map(snap => ({ ...snap.data(), id: snap.id }));
             payableRefs = payable.map(snap => snap.ref);
         }
@@ -2769,7 +2776,9 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
         }
         const now = new Date().toISOString();
         const movement = {
-            reservationCode, rentalIds, store, type, amount, method, actualAt: actualAt.toISOString(),
+            reservationCode, rentalIds: rows[0].freeTimeMode === true && freeTimeGroupId ? rows.map(row => String(row.id)).sort() : rentalIds,
+            ...(rows[0].freeTimeMode === true && freeTimeGroupId ? { allocationScope: 'settled_group' } : {}),
+            store, type, amount, method, actualAt: actualAt.toISOString(),
             recordedAt: now, actorUid: uid, idempotencyKey,
             ...(referenceMovementId ? { referenceMovementId } : {}), ...(reason ? { reason } : {}),
             ...(type === 'receipt' && method !== 'Efectivo' ? { receivedConfirmed: true } : {}),
