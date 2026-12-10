@@ -1116,6 +1116,11 @@ export default function AdminRentalsPage() {
       JSON.stringify(item.componentSelections || []) === JSON.stringify(componentSelections)
     );
 
+    if (isFreeTime && ((existingIdx >= 0 ? newRentalCart[existingIdx].quantity : 0) >= getWizardSlotStock(product.id, size || undefined)
+      || newRentalCart.reduce((count, item) => count + item.quantity, 0) >= 20)) {
+      alert('No hay más bicicletas disponibles para agregar a este grupo.'); return;
+    }
+
     if (existingIdx >= 0) {
       const cartCopy = [...newRentalCart];
       cartCopy[existingIdx].quantity += 1;
@@ -1657,7 +1662,8 @@ export default function AdminRentalsPage() {
                           <button
                             type="button"
                             aria-label={`Aumentar cantidad de ${item.product.name}`}
-                            disabled={isFreeTime}
+                            disabled={isFreeTime && (item.quantity >= getWizardSlotStock(item.product.id, item.selectedWheelSize || undefined)
+                              || newRentalCart.reduce((count, line) => count + line.quantity, 0) >= 20)}
                             onClick={() => {
                               const cartCopy = [...newRentalCart];
                               cartCopy[idx].quantity += 1;
@@ -1840,53 +1846,10 @@ export default function AdminRentalsPage() {
             <Input aria-label="Teléfono del cliente para Tiempo Libre" inputMode="tel" autoComplete="tel" placeholder="Teléfono (obligatorio)" value={newRentalQuickPhone} onChange={event => setNewRentalQuickPhone(event.target.value)} className="border-white/10 bg-black/35 text-white" />
             <Input aria-label="Nombre del cliente para Tiempo Libre" placeholder="Nombre (opcional)" value={newRentalQuickName} onChange={event => setNewRentalQuickName(event.target.value)} className="border-white/10 bg-black/35 text-white" />
           </div>}
-          {custodyUnits.length > 1 && <fieldset className="space-y-2 text-xs text-white">
-            <legend className="font-bold">Custodia por bicicleta</legend>
-            {custodyUnits.map((unit, index) => {
-              const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
-              const setDocument = (patch: Partial<typeof value>) => setUnitDocuments(current => ({
-                ...current, [unit.key]: { ...value, ...patch } as (typeof unitDocuments)[string],
-              }));
-              return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
-                <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
-                <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type}
-                  onChange={event => setDocument({ type: event.target.value as (typeof unitDocuments)[string]['type'] })} className="min-w-0 rounded-lg bg-brand-charcoal p-2">
-                  <option value="pending">Pendiente</option><option value="physical">Físico</option>
-                  <option value="digital">Fotografía digital privada</option>
-                  <option value="exception">Excepción justificada</option>
-                </select>
-                <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)}
-                  placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'}
-                  maxLength={100} value={value.note} onChange={event => setDocument({ note: event.target.value })} />
-                {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
-                  const file = event.target.files?.[0];
-                  setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
-                }} />}
-              </div>;
-            })}
-          </fieldset>}
           <label className="block text-[10px] font-bold uppercase text-white/60">Referencia de custodia (no escribas el número de documento)
             <Input aria-label="Referencia de custodia del documento" maxLength={240} placeholder="Ej. carnet físico en sobre de caja" value={newRentalDocumentCustody} onChange={event => setNewRentalDocumentCustody(event.target.value)} className="mt-1 border-white/10 bg-black/35 text-white" />
           </label>
         </section>}
-
-        {!isFreeTime && newRentalFlow === 'immediate' && custodyUnits.length > 1 && <fieldset className="space-y-2 rounded-2xl border border-white/10 p-4 text-xs text-white">
-          <legend className="font-bold">Custodia por bicicleta</legend>
-          {custodyUnits.map((unit, index) => {
-            const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
-            return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
-              <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
-              <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type} className="min-w-0 rounded-lg bg-brand-charcoal p-2" onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, type: event.target.value as (typeof unitDocuments)[string]['type'] } }))}>
-                <option value="pending">Pendiente</option><option value="physical">Físico</option><option value="digital">Fotografía digital privada</option><option value="exception">Excepción justificada</option>
-              </select>
-              <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)} placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'} maxLength={100} value={value.note} onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, note: event.target.value } }))} />
-              {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
-                const file = event.target.files?.[0];
-                setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
-              }} />}
-            </div>;
-          })}
-        </fieldset>}
 
         {!isFreeTime && <div className="grid grid-cols-2 gap-3 pt-2">
           <label className="flex items-center gap-2 rounded-xl bg-black/25 p-3 text-xs font-bold text-white/70 cursor-pointer select-none border border-white/5 hover:border-white/10">
@@ -2327,6 +2290,23 @@ export default function AdminRentalsPage() {
 
         {newRentalFlow === 'immediate' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
           <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono válido o vincula una ficha existente. La dirección, el CI y las fotos pueden completarse después.</p></div>
+          {custodyUnits.length > 1 && <fieldset className="space-y-2 text-xs text-white">
+            <legend className="font-bold">Custodia por bicicleta</legend>
+            {custodyUnits.map((unit, index) => {
+              const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
+              return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
+                <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
+                <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type} className="min-w-0 rounded-lg bg-brand-charcoal p-2" onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, type: event.target.value as (typeof unitDocuments)[string]['type'] } }))}>
+                  <option value="pending">Pendiente</option><option value="physical">Físico</option><option value="digital">Fotografía digital privada</option><option value="exception">Excepción justificada</option>
+                </select>
+                <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)} placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'} maxLength={100} value={value.note} onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, note: event.target.value } }))} />
+                {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
+                  const file = event.target.files?.[0];
+                  setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
+                }} />}
+              </div>;
+            })}
+          </fieldset>}
           <Button type="button" variant="outline" onClick={() => openCustomerPicker('wizard')} className="h-10 w-full border-white/20 bg-black/30 font-bold text-white hover:bg-white/10 hover:text-white">
             {newRentalSelectedCustomerId ? 'Cambiar cliente seleccionado' : 'Seleccionar cliente de la lista'}
           </Button>

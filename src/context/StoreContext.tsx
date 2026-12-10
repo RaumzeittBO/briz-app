@@ -814,14 +814,22 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                 }
                 const publicRentals = snap.docs.map((d) => {
                     const slot = d.data();
-                    const start = new Date(Number(slot.startMs));
-                    const end = new Date(Number(slot.endMs));
+                    // Open-ended slots use MAX_SAFE_INTEGER, outside Date's range.
+                    // Clamp only the displayed date; keep the original end timestamp
+                    // so availability remains blocked until the server closes it.
+                    const dateLimit = 8_639_999_000_000_000;
+                    const rawStart = Number(slot.startMs);
+                    const rawEnd = Number(slot.endMs);
+                    const startMs = Number.isFinite(rawStart) && Math.abs(rawStart) <= dateLimit ? rawStart : 0;
+                    const endMs = Number.isFinite(rawEnd) && rawEnd >= startMs ? rawEnd : Number.MAX_SAFE_INTEGER;
+                    const start = new Date(startMs);
+                    const end = new Date(Math.max(-dateLimit, Math.min(dateLimit, endMs)));
                     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(start);
                     const timeParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(start);
                     const endParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(end);
                     const pickupTime = `${timeParts.find(p => p.type === 'hour')?.value || '00'}:${timeParts.find(p => p.type === 'minute')?.value || '00'}`;
                     const endTime = `${endParts.find(p => p.type === 'hour')?.value || '00'}:${endParts.find(p => p.type === 'minute')?.value || '00'}`;
-                    const durationHours = Math.max(1, Math.round((Number(slot.endMs) - Number(slot.startMs)) / 3_600_000));
+                    const durationHours = Math.max(1, Math.round((endMs - startMs) / 3_600_000));
                     const item = inventory.find(candidate => candidate.id === slot.itemId);
                     return {
                         id: d.id,
@@ -833,7 +841,7 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                         quantity: Number(slot.quantity) || 0,
                         selectedWheelSize: String(slot.wheelSize || ''),
                         duration: `${durationHours} horas`, date, pickupTime, endTime,
-                        startTimestamp: Number(slot.startMs), endTimestamp: Number(slot.endMs),
+                        startTimestamp: startMs, endTimestamp: endMs,
                         total: 0, paymentMethod: '', paymentStatus: 'unpaid' as const,
                         notes: '', status: String(slot.status || 'pending') as Rental['status'],
                         createdAt: '', updatedAt: '',
