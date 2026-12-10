@@ -71,9 +71,11 @@ assert.equal((await db.doc('rentals/two').get()).get('documentCustodyStatus'), '
 const deletion = { rentalId: 'one', reason: 'Fin de conservación', confirmed: true };
 await assert.rejects(() => httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion));
 await db.doc('settings/rental_document_retention').set({ retentionDays: 1 });
+await assert.rejects(() => httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion));
+await db.doc('settings/rental_document_retention').set({ retentionDays: 30 });
 await assert.rejects(() => httpsCallable(a.functions, 'deleteRentalCustodyDocument')(deletion));
 await assert.rejects(() => httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion));
-await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).update({ closedAt: require('firebase-admin/firestore').Timestamp.fromMillis(Date.now() - 2 * 86_400_000) });
+await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).update({ closedAt: require('firebase-admin/firestore').Timestamp.fromMillis(Date.now() - 31 * 86_400_000) });
 await httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion);
 assert.equal((await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).get()).get('status'), 'deleted');
 assert.equal((await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).get()).get('storagePath'), undefined);

@@ -1196,7 +1196,7 @@ export const closeRentalCustodyDocument = onCall(callable(), async request => {
     });
 });
 
-/** Fail-closed retention: a BRIZ administrator must configure retentionDays. */
+/** BRIZ retains closed identity images for at least 30 days by default. */
 export const deleteRentalCustodyDocument = onCall(callable(), async request => {
     const { uid } = requireAuth(request);
     const rentalId = cleanString(request.data?.rentalId, 150);
@@ -1214,8 +1214,8 @@ export const deleteRentalCustodyDocument = onCall(callable(), async request => {
         const data = document.data();
         if (!data || data.rentalId !== rentalId || data.reservationCode !== row.reservationCode || data.store !== row.store) throw new HttpsError('permission-denied', 'Documento no disponible.');
         if (data.status === 'deleted') return { duplicate: true, path: '', documentId: ref.id };
-        const days = policy.get('retentionDays');
-        if (!Number.isInteger(days) || days < 1 || days > 3650) throw new HttpsError('failed-precondition', 'La política de conservación aún no está configurada.');
+        const days = policy.exists ? policy.get('retentionDays') : 30;
+        if (!Number.isInteger(days) || days < 30 || days > 3650) throw new HttpsError('failed-precondition', 'La política debe conservar los documentos entre 30 y 3650 días.');
         const closedAt = data.closedAt instanceof Timestamp ? data.closedAt.toMillis() : 0;
         if (!closedAt || Date.now() < closedAt + days * 86_400_000 || !['closed', 'deleting'].includes(data.status)) throw new HttpsError('failed-precondition', 'El documento aún debe conservarse o su custodia sigue abierta.');
         if (typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) throw new HttpsError('failed-precondition', 'Ruta privada inválida.');

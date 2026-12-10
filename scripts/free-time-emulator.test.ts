@@ -435,6 +435,7 @@ try {
   // Headless real-browser smoke against the same Emulator, never Production.
   await seedBike('ft-ui-bike', 1);
   await seedBike('ft-ui-doc-bike', 3);
+  await seedBike('ft-ui-fixed-doc-bike', 3);
   await adminDb.doc('inventory/ft-ui-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
   await adminDb.doc('settings/admin_navigation').set({ links: [
     { key: 'dashboard', label: 'Dashboard', href: '/admin', icon: 'LayoutDashboard' },
@@ -532,6 +533,28 @@ try {
     assert.equal(digitalRows.length, 2);
     assert.notEqual(digitalRows[0].get('rentalPrivateDocumentId'), digitalRows[1].get('rentalPrivateDocumentId'));
     report('Playwright: un cliente, un documento físico y dos fotografías distintas en seis tamaños');
+    await page.reload();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Nuevo Alquiler' }).click();
+    await page.getByTestId('rental-catalog-card-ft-ui-fixed-doc-bike').getByRole('button', { name: 'Agregar' }).click();
+    await page.getByRole('button', { name: /Resumen · 1 producto/ }).click();
+    await page.getByLabel('Aumentar cantidad de Fixture ft-ui-fixed-doc-bike').click();
+    await page.getByLabel('Aumentar cantidad de Fixture ft-ui-fixed-doc-bike').click();
+    await page.getByRole('button', { name: 'Siguiente' }).click();
+    await page.getByLabel('Tipo de custodia bicicleta 1').selectOption('physical');
+    await page.getByLabel('Tipo de custodia bicicleta 2').selectOption('digital');
+    await page.getByLabel('Tipo de custodia bicicleta 3').selectOption('digital');
+    await page.getByLabel('Fotografía de documento bicicleta 2').setInputFiles({ name: 'fixed-a.png', mimeType: 'image/png', buffer: imageA });
+    await page.getByLabel('Fotografía de documento bicicleta 3').setInputFiles({ name: 'fixed-b.png', mimeType: 'image/png', buffer: imageB });
+    await page.getByLabel('Teléfono del cliente para entrega inmediata').fill('+59170000720');
+    await page.getByRole('button', { name: 'Registrar y entregar' }).click();
+    await page.getByRole('button', { name: 'Registrar después' }).click({ timeout: 60_000 });
+    const fixedDocumentRows = await adminDb.collection('rentals').where('customerPhone', '==', '+59170000720').get();
+    assert.equal(fixedDocumentRows.size, 3);
+    assert.ok(fixedDocumentRows.docs.every(row => row.get('status') === 'delivered'));
+    assert.equal(fixedDocumentRows.docs.filter(row => row.get('documentCustodyType') === 'physical').length, 1);
+    assert.equal(fixedDocumentRows.docs.filter(row => row.get('documentCustodyType') === 'digital').length, 2);
+    report('Playwright: entrega fija con un carnet físico y dos fotografías privadas');
     await page.reload();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: 'Nuevo Alquiler' }).click();
