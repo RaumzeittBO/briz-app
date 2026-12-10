@@ -24,8 +24,11 @@ async function client(name: string) {
 }
 const a = await client('custody-manager-a');
 const b = await client('custody-manager-b');
+const administrator = await client('custody-administrator');
+const visitor = await client('custody-visitor');
 await db.doc(`adminUsers/${a.user.uid}`).set({ active: true, role: 'manager', store: 'Cochabamba' });
 await db.doc(`adminUsers/${b.user.uid}`).set({ active: true, role: 'manager', store: 'La Paz' });
+await db.doc(`adminUsers/${administrator.user.uid}`).set({ active: true, role: 'admin', store: 'all' });
 await Promise.all(['one', 'two', 'three'].map(id => db.doc(`rentals/${id}`).set({ reservationCode: 'GROUP-CUSTODY', store: 'Cochabamba', documentCustodyType: 'pending' })));
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const second = Buffer.concat([png, Buffer.from([1])]);
@@ -36,6 +39,7 @@ async function upload(user: typeof a.user, rentalId: string, body: Buffer, type 
   });
 }
 assert.equal((await upload(b.user, 'one', png)).status, 403);
+assert.equal((await upload(visitor.user, 'one', png)).status, 403);
 assert.equal((await upload(a.user, 'one', png, 'image/jpeg')).status, 400);
 const first = await upload(a.user, 'one', png); assert.equal(first.status, 201);
 const firstResult = await first.json() as { documentId: string };
@@ -48,6 +52,7 @@ await assert.rejects(() => getDoc(doc(a.firestore, `rentalPrivateDocuments/${fir
 await assert.rejects(() => getBytes(ref(a.storage, privateDoc.get('storagePath'))));
 assert.equal((await db.collection('rentalPrivateDocumentAudits').get()).size, 2);
 await assert.rejects(() => httpsCallable(b.functions, 'getRentalCustodyDocument')({ rentalId: 'one' }));
+await assert.rejects(() => httpsCallable(visitor.functions, 'getRentalCustodyDocument')({ rentalId: 'one' }));
 const authorized = await httpsCallable<{ rentalId: string }, { url: string }>(a.functions, 'getRentalCustodyDocument')({ rentalId: 'one' });
 assert.match(authorized.data.url, /^data:image\/png;base64,/);
 assert.equal((await db.collection('rentalPrivateDocumentAudits').where('action', '==', 'access_requested').get()).size, 1);
@@ -63,5 +68,16 @@ await httpsCallable(a.functions, 'updateFreeTimeDocumentCustody')(physicalInput)
 await httpsCallable(a.functions, 'updateFreeTimeDocumentCustody')({ ...physicalInput, status: 'returned', idempotencyKey: 'physical_custody_test_0002' });
 assert.equal((await db.doc('rentals/three').get()).get('documentCustodyStatus'), 'returned');
 assert.equal((await db.doc('rentals/two').get()).get('documentCustodyStatus'), 'verified');
+const deletion = { rentalId: 'one', reason: 'Fin de conservación', confirmed: true };
+await assert.rejects(() => httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion));
+await db.doc('settings/rental_document_retention').set({ retentionDays: 1 });
+await assert.rejects(() => httpsCallable(a.functions, 'deleteRentalCustodyDocument')(deletion));
+await assert.rejects(() => httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion));
+await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).update({ closedAt: require('firebase-admin/firestore').Timestamp.fromMillis(Date.now() - 2 * 86_400_000) });
+await httpsCallable(administrator.functions, 'deleteRentalCustodyDocument')(deletion);
+assert.equal((await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).get()).get('status'), 'deleted');
+assert.equal((await db.doc(`rentalPrivateDocuments/${firstResult.documentId}`).get()).get('storagePath'), undefined);
+await assert.rejects(() => httpsCallable(a.functions, 'closeRentalCustodyDocument')({ rentalId: 'one' }));
+assert.equal((await httpsCallable<typeof deletion, { duplicate: boolean }>(administrator.functions, 'deleteRentalCustodyDocument')(deletion)).data.duplicate, true);
 console.log('PASS custody upload: separate images, branch isolation, retries, invalid files and private storage');
 process.exit(0);

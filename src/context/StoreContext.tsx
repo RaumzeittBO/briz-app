@@ -199,6 +199,7 @@ export interface Rental {
     documentCustodyStatus?: 'held' | 'verified' | 'pending' | 'returned' | 'exception';
     documentCustodyNote?: string;
     rentalPrivateDocumentId?: string;
+    rentalPrivateDocumentDeleted?: boolean;
     groupUnitNumber?: number;
     customerPhone: string;
     customerCI: string;

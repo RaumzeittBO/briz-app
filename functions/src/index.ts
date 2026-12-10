@@ -1149,7 +1149,7 @@ export const getRentalCustodyDocument = onCall(callable(), async request => {
         const documentRef = db.doc(`rentalPrivateDocuments/${rental.rentalPrivateDocumentId}`);
         const doc = await tx.get(documentRef);
         const data = doc.data();
-        if (!data || data.rentalId !== rentalId || data.reservationCode !== rental.reservationCode || data.store !== rental.store
+        if (!data || !['held', 'closed'].includes(data.status) || data.rentalId !== rentalId || data.reservationCode !== rental.reservationCode || data.store !== rental.store
             || typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) {
             throw new HttpsError('permission-denied', 'Documento no disponible.');
         }
@@ -1180,13 +1180,59 @@ export const closeRentalCustodyDocument = onCall(callable(), async request => {
         const docSnap = await tx.get(docRef);
         if (!docSnap.exists || docSnap.get('rentalId') !== rentalId || docSnap.get('store') !== rental.store || docSnap.get('reservationCode') !== rental.reservationCode) throw new HttpsError('permission-denied', 'Documento no disponible.');
         if (docSnap.get('status') === 'closed') return { duplicate: true };
+        if (docSnap.get('status') !== 'held') throw new HttpsError('failed-precondition', 'Esta custodia ya no se puede cerrar.');
         const now = Timestamp.now();
         const event = { action: 'digital_custody_closed', actorUid: uid, at: now.toDate().toISOString(), store: rental.store };
-        tx.update(docRef, { status: 'closed', history: FieldValue.arrayUnion(event) });
+        tx.update(docRef, { status: 'closed', closedAt: now, history: FieldValue.arrayUnion(event) });
         tx.update(rentalSnap.ref, { documentCustodyStatus: 'returned', documentCustodyHistory: FieldValue.arrayUnion(event), updatedAt: event.at, lastUpdatedBy: uid });
         tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: docRef.id, rentalId, reservationCode: rental.reservationCode, store: rental.store, actorUid: uid, action: 'closed', at: now });
         return { duplicate: false };
     });
+});
+
+/** Fail-closed retention: a BRIZ administrator must configure retentionDays. */
+export const deleteRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    const reason = cleanString(request.data?.reason, 200);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || reason.length < 8 || /\d{5,}/.test(reason) || request.data?.confirmed !== true) {
+        throw new HttpsError('invalid-argument', 'Confirma la eliminación e indica un motivo sin números de identidad.');
+    }
+    const result = await db.runTransaction(async tx => {
+        const [role, rental, policy] = await Promise.all([tx.get(db.doc(`adminUsers/${uid}`)), tx.get(db.doc(`rentals/${rentalId}`)), tx.get(db.doc('settings/rental_document_retention'))]);
+        if (role.get('active') !== true || role.get('role') !== 'admin') throw new HttpsError('permission-denied', 'Solo administración puede eliminar documentos.');
+        const row = rental.data();
+        if (!row?.rentalPrivateDocumentId) throw new HttpsError('not-found', 'No existe un documento privado para este alquiler.');
+        const ref = db.doc(`rentalPrivateDocuments/${row.rentalPrivateDocumentId}`);
+        const document = await tx.get(ref);
+        const data = document.data();
+        if (!data || data.rentalId !== rentalId || data.reservationCode !== row.reservationCode || data.store !== row.store) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        if (data.status === 'deleted') return { duplicate: true, path: '', documentId: ref.id };
+        const days = policy.get('retentionDays');
+        if (!Number.isInteger(days) || days < 1 || days > 3650) throw new HttpsError('failed-precondition', 'La política de conservación aún no está configurada.');
+        const closedAt = data.closedAt instanceof Timestamp ? data.closedAt.toMillis() : 0;
+        if (!closedAt || Date.now() < closedAt + days * 86_400_000 || !['closed', 'deleting'].includes(data.status)) throw new HttpsError('failed-precondition', 'El documento aún debe conservarse o su custodia sigue abierta.');
+        if (typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) throw new HttpsError('failed-precondition', 'Ruta privada inválida.');
+        if (data.status === 'closed') {
+            const at = Timestamp.now();
+            tx.update(ref, { status: 'deleting' });
+            tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: ref.id, rentalId, reservationCode: row.reservationCode, store: row.store, actorUid: uid, action: 'deletion_requested', reason, at });
+        }
+        return { duplicate: false, path: data.storagePath as string, documentId: ref.id };
+    });
+    if (result.duplicate) return { duplicate: true };
+    await getStorage().bucket().file(result.path).delete({ ignoreNotFound: true });
+    await db.runTransaction(async tx => {
+        const ref = db.doc(`rentalPrivateDocuments/${result.documentId}`);
+        const current = await tx.get(ref);
+        if (current.get('status') === 'deleted') return;
+        if (current.get('status') !== 'deleting' || current.get('storagePath') !== result.path) throw new HttpsError('failed-precondition', 'La custodia cambió durante la eliminación.');
+        const at = Timestamp.now();
+        tx.update(ref, { status: 'deleted', storagePath: FieldValue.delete(), deletedAt: at, deletedBy: uid });
+        tx.update(db.doc(`rentals/${rentalId}`), { rentalPrivateDocumentDeleted: true });
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: ref.id, rentalId, reservationCode: current.get('reservationCode'), store: current.get('store'), actorUid: uid, action: 'deleted', at });
+    });
+    return { duplicate: false };
 });
 
 export const createRentalGroup = onCall(callable(), async (request) => {

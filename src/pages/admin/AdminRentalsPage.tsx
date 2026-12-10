@@ -652,7 +652,7 @@ export default function AdminRentalsPage() {
     const amountToCollect = Number(returnPaymentAmount) || 0;
 
     const conditionNotesParts: string[] = [];
-    if (hasPhysicalDocument && returnPhysicalDocReturned) {
+    if (hasPhysicalDocument && ids.length === 1 && returnPhysicalDocReturned) {
       conditionNotesParts.push('[CUSTODIA]: Documento de identidad físico devuelto al cliente conforme.');
     }
     if (returnExtraHoursFee > 0) {
@@ -739,7 +739,7 @@ export default function AdminRentalsPage() {
         await runAdminRentalAction('return', ids, {
           damagedUnits: returnDamagedUnits,
           conditionNotes: finalConditionNotes || undefined,
-          ...(hasPhysicalDocument && (!partial || ids.length === 1) ? { documentReturned: returnPhysicalDocReturned } : {}),
+          ...(hasPhysicalDocument && ids.length === 1 ? { documentReturned: returnPhysicalDocReturned } : {}),
         });
       });
       if (!completed) return false;
@@ -3012,7 +3012,8 @@ export default function AdminRentalsPage() {
                 </div>}
 
                 {/* Physical ID document return */}
-                {returnModalGroup.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
+                {returnSelectedIds.length > 1 && returnModalGroup.items.some(item => returnSelectedIds.includes(item.id) && item.documentCustodyType === 'physical') && <p className="text-xs text-amber-200">Registra la devolución de cada documento físico por separado desde el detalle del alquiler.</p>}
+                {returnSelectedIds.length === 1 && returnModalGroup.items.some(item => returnSelectedIds.includes(item.id) && (item.documentCustodyType === 'physical' || !item.documentCustodyType)) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
                   <input
                     type="checkbox"
                     id="docReturned"
@@ -3325,7 +3326,7 @@ export default function AdminRentalsPage() {
                         finally { setCustodySaving(false); }
                       }} />
                     </label>}
-                    {row.rentalPrivateDocumentId && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && <Button size="sm" disabled={custodySaving} onClick={async () => {
                       const popup = window.open('', '_blank');
                       if (!popup) { alert('Permite ventanas emergentes para abrir el documento privado.'); return; }
                       popup.opener = null;
@@ -3340,7 +3341,7 @@ export default function AdminRentalsPage() {
                       } catch (error) { popup.close(); alert(error instanceof Error ? error.message : 'No se pudo abrir el documento.'); }
                       finally { setCustodySaving(false); }
                     }}>Ver documento privado</Button>}
-                    {row.rentalPrivateDocumentId && row.documentCustodyStatus !== 'returned' && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && row.documentCustodyStatus !== 'returned' && <Button size="sm" disabled={custodySaving} onClick={async () => {
                       if (!confirm('¿Confirmas el cierre de custodia de este documento?')) return;
                       setCustodySaving(true);
                       try {
@@ -3349,6 +3350,17 @@ export default function AdminRentalsPage() {
                       } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo cerrar la custodia.'); }
                       finally { setCustodySaving(false); }
                     }}>Cerrar custodia digital</Button>}
+                    {row.rentalPrivateDocumentDeleted && <p className="text-xs text-white/60">Archivo eliminado; auditoría conservada.</p>}
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && row.documentCustodyStatus === 'returned' && adminProfile?.role === 'admin' && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      const reason = prompt('Motivo de eliminación, sin número de identidad:')?.trim();
+                      if (!reason || !confirm('¿Eliminar esta fotografía privada? Se comprobará el plazo de conservación configurado.')) return;
+                      setCustodySaving(true);
+                      try {
+                        await httpsCallable(functions, 'deleteRentalCustodyDocument')({ rentalId: row.id, reason, confirmed: true });
+                        setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, rentalPrivateDocumentDeleted: true } : item) });
+                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo eliminar el documento.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Eliminar archivo privado</Button>}
                     <div className="flex flex-wrap gap-2">
                       {(row.documentCustodyType === 'physical' ? [row.documentCustodyStatus === 'returned' ? 'held' : 'returned']
                         : ['digital', 'exception'].includes(String(row.documentCustodyType)) ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {

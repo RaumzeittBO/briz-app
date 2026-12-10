@@ -550,7 +550,8 @@ try {
     // Exercise the walk-in workflow from Nuevo Alquiler with only a phone number.
     await seedBike('ft-ui-integrated-bike', 1);
     await adminDb.doc('inventory/ft-ui-integrated-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
-    page.on('dialog', dialog => dialog.accept());
+    page.on('dialog', dialog => { console.log('BROWSER DIALOG:', dialog.message()); return dialog.accept(); });
+    page.on('pageerror', error => console.error('BROWSER ERROR:', error.message));
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${baseUrl}/admin/rentals`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.getByRole('button', { name: 'Nuevo Alquiler' }).click();
