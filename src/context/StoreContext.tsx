@@ -198,6 +198,7 @@ export interface Rental {
     documentCustodyType?: 'physical' | 'digital' | 'pending' | 'fisico' | 'pendiente' | 'exception';
     documentCustodyStatus?: 'held' | 'verified' | 'pending' | 'returned' | 'exception';
     documentCustodyNote?: string;
+    rentalPrivateDocumentId?: string;
     groupUnitNumber?: number;
     customerPhone: string;
     customerCI: string;

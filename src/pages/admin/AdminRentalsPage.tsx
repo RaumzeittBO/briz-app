@@ -8,6 +8,9 @@ import { useStore } from '@/context/StoreContext';
 import { useAuth } from '@/context/AuthContext';
 import { CustomerPickerDialog, getCustomerOrigin } from '@/components/admin/CustomerPickerDialog';
 import { uploadManualCustomerPrivateFile, type ManualCustomerFileLabel } from '@/lib/customerPrivateUpload';
+import { uploadRentalCustodyDocument } from '@/lib/rentalCustodyUpload';
+import { httpsCallable } from 'firebase/functions';
+import { functions } from '@/lib/firebase';
 import type { ComboComponent, ComboProduct, InventoryItem, Rental } from '@/context/StoreContext';
 import { toBoliviaDateString } from '@/lib/dateUtils';
 import { 
@@ -3258,7 +3261,7 @@ export default function AdminRentalsPage() {
                     })()}
                   </div>
 
-                  {selected.freeTimeMode && <div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
+                  {<div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
                     <h4 className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">Custodia de identificación</h4>
                     {selected.items.map((row, index) => <section key={row.id} className="space-y-2 border-t border-white/10 pt-2">
                       <p className="text-xs font-bold text-white">{index + 1}. {row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
@@ -3266,7 +3269,36 @@ export default function AdminRentalsPage() {
                       {row.freeTimeState === 'closed' && <p className="text-xs text-white/70">Duración {formatElapsedHms(row.freeTimeElapsedMilliseconds)} · Bs. {(row.total || 0).toFixed(2)}</p>}
                       {row.documentCustodyNote && <p className="text-xs text-white/70">{row.documentCustodyNote}</p>}
                     <p className="text-xs text-white/70">Tipo: {row.documentCustodyType || 'pending'} · Estado: {row.documentCustodyStatus || 'pending'}</p>
-                    <div className="flex flex-wrap gap-2">
+                    {(!row.documentCustodyType || row.documentCustodyType === 'pending') && <label className="block text-xs text-white">Adjuntar fotografía privada
+                      <input type="file" accept="image/jpeg,image/png,image/webp" disabled={custodySaving} className="block max-w-full text-xs" onChange={async event => {
+                        const file = event.target.files?.[0]; event.target.value = '';
+                        if (!file) return;
+                        setCustodySaving(true);
+                        try {
+                          const documentId = await uploadRentalCustodyDocument(row.id, file);
+                          setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, documentCustodyType: 'digital', documentCustodyStatus: 'verified', rentalPrivateDocumentId: documentId } : item) });
+                        } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo guardar el documento.'); }
+                        finally { setCustodySaving(false); }
+                      }} />
+                    </label>}
+                    {row.rentalPrivateDocumentId && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      setCustodySaving(true);
+                      try {
+                        const result = await httpsCallable<{ rentalId: string }, { url: string }>(functions, 'getRentalCustodyDocument')({ rentalId: row.id });
+                        window.open(result.data.url, '_blank', 'noopener,noreferrer');
+                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo abrir el documento.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Ver documento privado</Button>}
+                    {row.rentalPrivateDocumentId && row.documentCustodyStatus !== 'returned' && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      if (!confirm('¿Confirmas el cierre de custodia de este documento?')) return;
+                      setCustodySaving(true);
+                      try {
+                        await httpsCallable(functions, 'closeRentalCustodyDocument')({ rentalId: row.id });
+                        setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, documentCustodyStatus: 'returned' } : item) });
+                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo cerrar la custodia.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Cerrar custodia digital</Button>}
+                    {selected.freeTimeMode && <div className="flex flex-wrap gap-2">
                       {(row.documentCustodyType === 'physical' ? [row.documentCustodyStatus === 'returned' ? 'held' : 'returned']
                         : ['digital', 'exception'].includes(String(row.documentCustodyType)) ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
                         const confirmed = nextStatus !== 'returned' || confirm('¿Confirmas que el documento físico fue devuelto al cliente?');
@@ -3280,8 +3312,8 @@ export default function AdminRentalsPage() {
                         } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo actualizar la custodia.'); }
                         finally { setCustodySaving(false); }
                       }} className="border border-white/10 bg-white/5 text-white hover:bg-white/10">{custodySaving ? 'Guardando…' : nextStatus === 'held' ? 'Registrar documento físico recibido' : nextStatus === 'returned' ? 'Marcar documento devuelto' : 'Verificar identificación digital'}</Button>)}
-                    </div>
-                    {row.documentCustodyType === 'digital' && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                    </div>}
+                    {row.documentCustodyType === 'digital' && !row.rentalPrivateDocumentId && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
                     </section>)}
                     {selected.status === 'returned' && selected.items.some(row => row.documentCustodyStatus === 'held') &&
                       <p className="text-xs font-bold text-amber-200">Quedan documentos físicos en custodia.</p>}

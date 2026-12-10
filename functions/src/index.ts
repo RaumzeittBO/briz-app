@@ -1098,7 +1098,7 @@ export const uploadRentalCustodyDocument = onRequest({
     const file = getStorage().bucket().file(path);
     try {
         await file.save(body, { resumable: false, metadata: { contentType, cacheControl: 'private, no-store' } });
-        await db.runTransaction(async tx => {
+        const duplicate = await db.runTransaction(async tx => {
             const [latestRole, latestRental, existing] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(documentRef)]);
             const actor = latestRole.data();
             const current = latestRental.data();
@@ -1107,18 +1107,81 @@ export const uploadRentalCustodyDocument = onRequest({
                 || (actor.role === 'manager' && actor.store !== 'all' && actor.store !== current.store)) {
                 throw new HttpsError('permission-denied', 'No tienes acceso a este alquiler.');
             }
-            if (existing.exists) throw new HttpsError('already-exists', 'Esta imagen ya fue registrada en el grupo.');
+            if (existing.exists) {
+                if (existing.get('rentalId') === rentalId && current.rentalPrivateDocumentId === documentRef.id) return true;
+                throw new HttpsError('already-exists', 'Esta imagen ya fue registrada en el grupo.');
+            }
+            if (current.documentCustodyType && current.documentCustodyType !== 'pending') {
+                throw new HttpsError('failed-precondition', 'Esta bicicleta ya tiene una custodia registrada.');
+            }
             const at = Timestamp.now();
             tx.create(documentRef, { reservationCode: group, rentalId, store: current.store, type: 'digital', status: 'held', storagePath: path, sha256: hash, registeredBy: uid, registeredAt: at, history: [] });
+            tx.update(rentalRef, { documentCustodyType: 'digital', documentCustodyStatus: 'verified', rentalPrivateDocumentId: documentRef.id,
+                documentCustodyHistory: FieldValue.arrayUnion({ action: 'digital_document_uploaded', actorUid: uid, at: at.toDate().toISOString(), store: current.store }), updatedAt: at.toDate().toISOString(), lastUpdatedBy: uid });
             tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: documentRef.id, rentalId, reservationCode: group, store: current.store, actorUid: uid, action: 'uploaded', at });
+            return false;
         });
-        response.status(201).json({ ok: true, documentId: documentRef.id });
+        if (duplicate) await file.delete({ ignoreNotFound: true });
+        response.status(duplicate ? 200 : 201).json({ ok: true, documentId: documentRef.id, duplicate });
     } catch (error) {
         await file.delete({ ignoreNotFound: true }).catch(() => undefined);
-        const status = error instanceof HttpsError && error.code === 'already-exists' ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500;
+        const status = error instanceof HttpsError && ['already-exists', 'failed-precondition'].includes(error.code) ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500;
         logger.error('Rental custody upload failed', { uid, rentalId, code: error instanceof HttpsError ? error.code : 'internal' });
         response.status(status).json({ error: status === 409 ? 'Esta imagen ya fue registrada en el grupo.' : status === 403 ? 'No tienes acceso a este alquiler.' : 'No se pudo guardar el documento.' });
     }
+});
+
+/** Short-lived access is issued only after checking the current role and branch. */
+export const getRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) throw new HttpsError('invalid-argument', 'Alquiler inválido.');
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const rentalRef = db.doc(`rentals/${rentalId}`);
+    const result = await db.runTransaction(async tx => {
+        const [roleSnap, rentalSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef)]);
+        const role = roleSnap.data();
+        requireRentalAdmin(role);
+        const rental = rentalSnap.data();
+        if (!rental || !rental.rentalPrivateDocumentId || !rental.store || (role?.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) {
+            throw new HttpsError('permission-denied', 'Documento no disponible.');
+        }
+        const documentRef = db.doc(`rentalPrivateDocuments/${rental.rentalPrivateDocumentId}`);
+        const doc = await tx.get(documentRef);
+        const data = doc.data();
+        if (!data || data.rentalId !== rentalId || data.reservationCode !== rental.reservationCode || data.store !== rental.store
+            || typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) {
+            throw new HttpsError('permission-denied', 'Documento no disponible.');
+        }
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: doc.id, rentalId, reservationCode: rental.reservationCode,
+            store: rental.store, actorUid: uid, action: 'access_requested', at: Timestamp.now() });
+        return { path: data.storagePath as string };
+    });
+    const [url] = await getStorage().bucket().file(result.path).getSignedUrl({ action: 'read', expires: Date.now() + 60_000 });
+    return { url, expiresInSeconds: 60 };
+});
+
+/** Close one digital custody record without changing other units or deleting evidence. */
+export const closeRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) throw new HttpsError('invalid-argument', 'Alquiler inválido.');
+    return db.runTransaction(async tx => {
+        const [roleSnap, rentalSnap] = await Promise.all([tx.get(db.doc(`adminUsers/${uid}`)), tx.get(db.doc(`rentals/${rentalId}`))]);
+        const role = roleSnap.data(); requireRentalAdmin(role);
+        const rental = rentalSnap.data();
+        if (!rental?.rentalPrivateDocumentId || !rental.store || (role?.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        const docRef = db.doc(`rentalPrivateDocuments/${rental.rentalPrivateDocumentId}`);
+        const docSnap = await tx.get(docRef);
+        if (!docSnap.exists || docSnap.get('rentalId') !== rentalId || docSnap.get('store') !== rental.store || docSnap.get('reservationCode') !== rental.reservationCode) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        if (docSnap.get('status') === 'closed') return { duplicate: true };
+        const now = Timestamp.now();
+        const event = { action: 'digital_custody_closed', actorUid: uid, at: now.toDate().toISOString(), store: rental.store };
+        tx.update(docRef, { status: 'closed', history: FieldValue.arrayUnion(event) });
+        tx.update(rentalSnap.ref, { documentCustodyStatus: 'returned', documentCustodyHistory: FieldValue.arrayUnion(event), updatedAt: event.at, lastUpdatedBy: uid });
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: docRef.id, rentalId, reservationCode: rental.reservationCode, store: rental.store, actorUid: uid, action: 'closed', at: now });
+        return { duplicate: false };
+    });
 });
 
 export const createRentalGroup = onCall(callable(), async (request) => {

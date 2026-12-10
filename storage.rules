@@ -136,6 +136,12 @@ service firebase.storage {
       allow update: if false;
     }
 
+    // Identity evidence is accessed only by the authenticated backend, which
+    // checks branch membership and records an audit before issuing access.
+    match /rental-private-documents/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }
