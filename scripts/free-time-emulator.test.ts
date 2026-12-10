@@ -88,6 +88,30 @@ async function createUser(email: string, role?: { role: string; store: string; a
 
 try {
   const adminUid = await createUser(`free-time-admin-${Date.now()}@example.test`, { role: 'admin', store: 'all', active: true });
+  // Exact staged group settlement requested by BRIZ; only emulator fixtures are written.
+  const stagedCode = `TL-STAGED-${unique()}`;
+  const stagedRefs = [0, 1, 2].map(index => adminDb.doc(`rentals/staged-${unique()}-${index}`));
+  await Promise.all(stagedRefs.map((ref, index) => ref.set({ reservationCode: stagedCode, freeTimeGroupId: stagedCode,
+    store: 'Cochabamba', freeTimeMode: true, freeTimeState: index === 0 ? 'closed' : 'active',
+    freeTimePricing: { status: index === 0 ? 'settled' : 'awaiting_return' },
+    total: index === 0 ? 20 : 0, amountPaid: 0, paymentStatus: 'unpaid' })));
+  const stagedCash = { rentalIds: [stagedRefs[0].id], type: 'receipt', amount: 10, method: 'Efectivo',
+    actualAt: new Date().toISOString(), idempotencyKey: `ft_${unique()}` };
+  await call('recordRentalPaymentMovement', stagedCash);
+  assert.equal((await call<{ duplicate: boolean }>('recordRentalPaymentMovement', stagedCash)).duplicate, true);
+  assert.equal((await stagedRefs[1].get()).get('paymentStatus'), 'unpaid');
+  await stagedRefs[1].update({ freeTimeState: 'closed', freeTimePricing: { status: 'settled' }, total: 30 });
+  await call('recordRentalPaymentMovement', { rentalIds: [stagedRefs[0].id], type: 'receipt', amount: 40,
+    method: 'QR', confirmedReceived: true, actualAt: new Date().toISOString(), idempotencyKey: `ft_${unique()}` });
+  const stagedRows = await Promise.all(stagedRefs.map(ref => ref.get()));
+  assert.equal(stagedRows[0].get('amountPaid') + stagedRows[1].get('amountPaid'), 50);
+  assert.equal(stagedRows[2].get('paymentStatus'), 'unpaid');
+  await stagedRefs[2].update({ freeTimeState: 'closed', freeTimePricing: { status: 'settled' }, total: 25 });
+  const finalStaged = await Promise.all(stagedRefs.map(ref => ref.get()));
+  assert.equal(finalStaged.reduce((sum, row) => sum + row.get('total'), 0), 75);
+  assert.equal(finalStaged.reduce((sum, row) => sum + row.get('amountPaid'), 0), 50);
+  assert.equal((await adminDb.collection('rentalPaymentMovements').where('reservationCode', '==', stagedCode).get()).size, 2);
+  report('conciliación grupal escalonada: Bs 75 liquidado, Bs 50 abonado y Bs 25 pendiente');
   await adminDb.doc('customers/free-time-customer').set({ name: 'Cliente Emulator', phone: '+59170000001', ci: 'FT-TEST-1', store: 'Cochabamba' });
   await adminDb.doc('settings/public_business').set({ hours: Object.fromEntries(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((day) => [day, { closed: false, open: '00:00', close: '23:59' }])) });
 
