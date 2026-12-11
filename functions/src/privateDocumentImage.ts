@@ -1,12 +1,20 @@
 import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 
 /** Validate the bytes as well as the declared type before storing identity images. */
-export function validatePrivateDocumentImage(body: unknown, contentType: string, suppliedHash: string): boolean {
+export async function validatePrivateDocumentImage(body: unknown, contentType: string, suppliedHash: string): Promise<boolean> {
     if (!Buffer.isBuffer(body) || body.length === 0 || body.length > 10 * 1024 * 1024
         || !/^[a-f0-9]{64}$/.test(suppliedHash)
         || createHash('sha256').update(body).digest('hex') !== suppliedHash) return false;
-    if (contentType === 'image/jpeg') return body.length >= 4 && body[0] === 0xff && body[1] === 0xd8 && body.at(-2) === 0xff && body.at(-1) === 0xd9;
-    if (contentType === 'image/png') return body.length >= 8 && body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    if (contentType === 'image/webp') return body.length >= 12 && body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP';
-    return false;
+    const formats: Record<string, string> = { 'image/jpeg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' };
+    const expected = formats[contentType];
+    if (!expected) return false;
+    try {
+        const image = sharp(body, { limitInputPixels: 20_000_000, failOn: 'warning', sequentialRead: true });
+        const metadata = await image.metadata();
+        if (metadata.format !== expected || !metadata.width || !metadata.height || (metadata.pages || 1) !== 1) return false;
+        // Decode the full source, rather than accepting a forged signature or truncated file.
+        await image.resize(1, 1).raw().toBuffer();
+        return true;
+    } catch { return false; }
 }

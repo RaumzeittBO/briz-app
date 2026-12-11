@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import sharp from 'sharp';
 import { initializeApp } from 'firebase/app';
 import { getAuth, createUserWithEmailAndPassword, connectAuthEmulator, reload, confirmPasswordReset, verifyPasswordResetCode, signInWithEmailAndPassword, applyActionCode, signOut } from 'firebase/auth';
 import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
@@ -172,7 +173,7 @@ try {
     assert.equal(noEmailRecord.get('email'), '');
     assert.equal(noEmailRecord.get('profileStatus'), 'incomplete');
     await assert.rejects(() => adminAuth.getUser(noEmailInternal.customerId), (error: any) => error?.code === 'auth/user-not-found');
-    const privateDocumentBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const privateDocumentBytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#506070' } }).jpeg().toBuffer();
     const privateDocumentHash = createHash('sha256').update(privateDocumentBytes).digest('hex');
     const uploadManualDocument = async () => fetch(`http://${functionsEmulatorHost}:${functionsEmulatorPort}/demo-briz-security/us-central1/uploadManualCustomerPrivateFile`, {
         method: 'POST',

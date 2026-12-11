@@ -1008,7 +1008,7 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!validatePrivateDocumentImage(body, contentType, suppliedHash)) {
+    if (!await validatePrivateDocumentImage(body, contentType, suppliedHash)) {
         response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida de hasta 10 MB con una huella correcta.' }); return;
     }
 
@@ -1078,7 +1078,7 @@ export const uploadRentalCustodyDocument = onRequest({
     const hash = cleanString(request.headers['x-file-sha256'], 64).toLowerCase();
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || !validatePrivateDocumentImage(body, contentType, hash)) {
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || !await validatePrivateDocumentImage(body, contentType, hash)) {
         response.status(400).json({ error: 'Alquiler o imagen inválidos.' }); return;
     }
     const roleRef = db.doc(`adminUsers/${uid}`);

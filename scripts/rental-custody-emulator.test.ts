@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import sharp from 'sharp';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
 import { connectFirestoreEmulator, doc, getDoc, getFirestore } from 'firebase/firestore';
@@ -30,8 +31,8 @@ await db.doc(`adminUsers/${a.user.uid}`).set({ active: true, role: 'manager', st
 await db.doc(`adminUsers/${b.user.uid}`).set({ active: true, role: 'manager', store: 'La Paz' });
 await db.doc(`adminUsers/${administrator.user.uid}`).set({ active: true, role: 'admin', store: 'all' });
 await Promise.all(['one', 'two', 'three'].map(id => db.doc(`rentals/${id}`).set({ reservationCode: 'GROUP-CUSTODY', store: 'Cochabamba', documentCustodyType: 'pending' })));
-const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const second = Buffer.concat([png, Buffer.from([1])]);
+const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#c03030' } }).png().toBuffer();
+const second = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#3050c0' } }).png().toBuffer();
 async function upload(user: typeof a.user, rentalId: string, body: Buffer, type = 'image/png') {
   return fetch(`http://127.0.0.1:26001/${projectId}/us-central1/uploadRentalCustodyDocument`, {
     method: 'POST', headers: { Authorization: `Bearer ${await user.getIdToken()}`, 'Content-Type': type, 'X-Rental-Id': rentalId,
@@ -41,6 +42,7 @@ async function upload(user: typeof a.user, rentalId: string, body: Buffer, type 
 assert.equal((await upload(b.user, 'one', png)).status, 403);
 assert.equal((await upload(visitor.user, 'one', png)).status, 403);
 assert.equal((await upload(a.user, 'one', png, 'image/jpeg')).status, 400);
+assert.equal((await upload(a.user, 'one', png.subarray(0, 8))).status, 400);
 const first = await upload(a.user, 'one', png); assert.equal(first.status, 201);
 const firstResult = await first.json() as { documentId: string };
 assert.equal((await upload(a.user, 'one', png)).status, 200);
