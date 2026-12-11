@@ -306,6 +306,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /rentalPrivateDocuments/{documentId} {
+      allow read, write: if false;
+    }
+
+    match /rentalPrivateDocumentAudits/{auditId} {
+      allow read, write: if false;
+    }
+
     match /customerPrivate/{uid} {
       allow read: if isAdmin();
       allow write: if false;

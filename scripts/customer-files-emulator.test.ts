@@ -10,6 +10,11 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
 const adminAppSdk = require('firebase-admin/app');
 const adminFirestoreSdk = require('firebase-admin/firestore');
 const projectId = 'demo-briz-security';
+const emulatorHost = process.env.BRIZ_EMULATOR_HOST || '127.0.0.1';
+const authPort = Number(process.env.BRIZ_AUTH_EMULATOR_PORT || 9099);
+const firestorePort = Number(process.env.BRIZ_FIRESTORE_EMULATOR_PORT || 8080);
+const functionsPort = Number(process.env.BRIZ_FUNCTIONS_EMULATOR_PORT || 5001);
+const storagePort = Number(process.env.BRIZ_STORAGE_EMULATOR_PORT || 9199);
 const adminApp = adminAppSdk.initializeApp({ projectId }, `customer-files-admin-${Date.now()}`);
 const adminDb = adminFirestoreSdk.getFirestore(adminApp);
 const firebaseConfig = {
@@ -28,10 +33,10 @@ async function makeClient(email: string) {
     const db = getFirestore(app);
     const functions = getFunctions(app);
     const storage = getStorage(app);
-    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-    connectFirestoreEmulator(db, '127.0.0.1', 8080);
-    connectFunctionsEmulator(functions, '127.0.0.1', 5001);
-    connectStorageEmulator(storage, '127.0.0.1', 9199);
+    connectAuthEmulator(auth, `http://${emulatorHost}:${authPort}`, { disableWarnings: true });
+    connectFirestoreEmulator(db, emulatorHost, firestorePort);
+    connectFunctionsEmulator(functions, emulatorHost, functionsPort);
+    connectStorageEmulator(storage, emulatorHost, storagePort);
     const credential = await createUserWithEmailAndPassword(auth, email, 'EmulatorOnly#123');
     return { uid: credential.user.uid, db, functions, storage };
 }

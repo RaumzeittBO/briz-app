@@ -7,10 +7,12 @@
     "source": "functions",
     "runtime": "nodejs22"
   },
+  "storage": { "rules": "storage.rules" },
   "emulators": {
     "auth": { "port": 20099 },
     "functions": { "port": 25001 },
     "firestore": { "port": 20080 },
+    "storage": { "port": 20199 },
     "ui": { "enabled": false },
     "singleProjectMode": true
   }

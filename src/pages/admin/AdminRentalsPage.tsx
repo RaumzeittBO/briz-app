@@ -8,6 +8,9 @@ import { useStore } from '@/context/StoreContext';
 import { useAuth } from '@/context/AuthContext';
 import { CustomerPickerDialog, getCustomerOrigin } from '@/components/admin/CustomerPickerDialog';
 import { uploadManualCustomerPrivateFile, type ManualCustomerFileLabel } from '@/lib/customerPrivateUpload';
+import { uploadRentalCustodyDocument } from '@/lib/rentalCustodyUpload';
+import { httpsCallable } from 'firebase/functions';
+import { functions } from '@/lib/firebase';
 import type { ComboComponent, ComboProduct, InventoryItem, Rental } from '@/context/StoreContext';
 import { toBoliviaDateString } from '@/lib/dateUtils';
 import { 
@@ -39,11 +42,11 @@ import {
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { generateAdminReplyWhatsAppLink } from '@/lib/whatsapp';
-import { associateManualRentalCustomer, finishFreeTimeRental, recordRentalPaymentMovement as recordFreeTimePayment, runAdminRentalAction, startFreeTimeRental, updateFreeTimeDocumentCustody, updateRentalGroup } from '@/lib/backend';
+import { associateManualRentalCustomer, finishFreeTimeRental, listFreeTimeRentals, recordRentalPaymentMovement as recordFreeTimePayment, runAdminRentalAction, startFreeTimeRental, updateFreeTimeDocumentCustody, updateRentalGroup } from '@/lib/backend';
 import { isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { getAccessoryAddonUnitPrice } from '@/lib/rentalPricing';
 import { getAvailableStockForInterval, getComboAvailabilityDiagnostics, type ComboAvailabilityReport } from '@/lib/rentalAvailability';
-import { formatElapsedHms, summarizeRentalPaymentMethods, type RentalPaymentMovement } from '@/lib/rentalReportMoney';
+import { formatElapsedHms, rentalContractualBalance, summarizeRentalPaymentMethods, type RentalPaymentMovement } from '@/lib/rentalReportMoney';
 
 // Mappers for Spanish Translation
 const statusLabels: Record<string, string> = {
@@ -216,7 +219,13 @@ const getGroupedRentals = (rentalsList: Rental[]): GroupedRental[] => {
     }
   });
   
-  return Object.values(groups);
+  return Object.values(groups).map(group => {
+    if (group.items.every(item => typeof item.groupUnitNumber === 'number')) {
+      group.items.sort((left, right) => left.groupUnitNumber! - right.groupUnitNumber!);
+    }
+    const delivered = group.items.find(item => ['delivered', 'Entregado'].includes(item.status));
+    return delivered ? { ...group, status: delivered.status, returnedAt: undefined } : group;
+  });
 };
 
 const getReturnDateTime = (dateStr: string, pickupTimeStr: string, durationStr: string): Date => {
@@ -298,7 +307,7 @@ function ReservationAge({ createdAt }: { createdAt?: string }) {
   );
 }
 
-function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
+function FreeTimeClock({ startedAtMs, clockOffsetMs }: { startedAtMs?: number; clockOffsetMs: number }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
@@ -306,7 +315,7 @@ function FreeTimeClock({ startedAtMs }: { startedAtMs?: number }) {
   }, []);
   const startedAt = Number(startedAtMs);
   if (!Number.isFinite(startedAt) || startedAt <= 0) return <span className="font-mono tabular-nums">--:--:--</span>;
-  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const seconds = Math.max(0, Math.floor((now + clockOffsetMs - startedAt) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
@@ -327,6 +336,25 @@ export default function AdminRentalsPage() {
     bikeCategories,
     publicBusinessConfig
   } = useStore();
+
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const hasActiveFreeTime = rentals.some(rental => rental.freeTimeState === 'active');
+  useEffect(() => {
+    if (!hasActiveFreeTime) return;
+    let active = true;
+    const syncClock = async () => {
+      const sentAt = Date.now();
+      try {
+        const { serverNowMs } = await listFreeTimeRentals();
+        if (active && Number.isFinite(serverNowMs)) setClockOffsetMs(serverNowMs - (sentAt + Date.now()) / 2);
+      } catch {
+        // The displayed clock remains an estimate; the server settles the rental.
+      }
+    };
+    void syncClock();
+    const timer = window.setInterval(() => void syncClock(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [hasActiveFreeTime]);
 
   const paymentMethodsFor = (group: Pick<GroupedRental, 'items' | 'reservationCode' | 'id'>) => {
     const code = group.reservationCode || group.id;
@@ -360,6 +388,7 @@ export default function AdminRentalsPage() {
   const [returnExtraHoursFee, setReturnExtraHoursFee] = useState(0);
   const [returnDamageFee, setReturnDamageFee] = useState(0);
   const [returnPhysicalDocReturned, setReturnPhysicalDocReturned] = useState(true);
+  const [returnSelectedIds, setReturnSelectedIds] = useState<string[]>([]);
   const [returnRegisterPayment, setReturnRegisterPayment] = useState(false);
   const [returnPaymentMethod, setReturnPaymentMethod] = useState<'Efectivo' | 'QR' | 'Transferencia'>('Efectivo');
   const [returnPaymentAmount, setReturnPaymentAmount] = useState('');
@@ -373,7 +402,7 @@ export default function AdminRentalsPage() {
   const [paymentReason, setPaymentReason] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [optimisticPaymentMovements, setOptimisticPaymentMovements] = useState<RentalPaymentMovement[]>([]);
-  const paymentIdempotencyKeyRef = useRef('');
+  const paymentAttemptRef = useRef<{ fingerprint: string; actualAt: string; idempotencyKey: string } | null>(null);
   const actionLockRef = useRef(new Set<string>());
   const [busyActionByGroup, setBusyActionByGroup] = useState<Record<string, string>>({});
 
@@ -397,6 +426,8 @@ export default function AdminRentalsPage() {
   const [isFreeTime, setIsFreeTime] = useState(false);
   const [newRentalDocumentType, setNewRentalDocumentType] = useState<'fisico' | 'digital' | 'pendiente'>('pendiente');
   const [newRentalDocumentCustody, setNewRentalDocumentCustody] = useState('');
+  const [unitDocuments, setUnitDocuments] = useState<Record<string, { type: 'physical' | 'digital' | 'pending' | 'exception'; note: string }>>({});
+  const [unitDocumentFiles, setUnitDocumentFiles] = useState<Record<string, File>>({});
   const [newRentalQuickPhone, setNewRentalQuickPhone] = useState('');
   const [newRentalQuickName, setNewRentalQuickName] = useState('');
   const [newRentalStore, setNewRentalStore] = useState('');
@@ -584,15 +615,16 @@ export default function AdminRentalsPage() {
 
   const openReturnDialog = (group: GroupedRental) => {
     setReturnModalGroup(group);
+    const deliveredIds = group.items.filter(item => ['delivered', 'Entregado'].includes(item.status)).map(item => item.id);
+    setReturnSelectedIds(group.freeTimeMode ? deliveredIds.slice(0, 1) : deliveredIds);
     setReturnDamagedUnits(0);
     setReturnNotes('');
     setReturnActualTime(new Date().toTimeString().slice(0, 5));
     setReturnExtraHoursFee(0);
     setReturnDamageFee(0);
-    setReturnPhysicalDocReturned(group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
+    setReturnPhysicalDocReturned(group.items.length === 1 && group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
 
-    const totalPaid = group.items.reduce((sum, item) => sum + (item.amountPaid || (item.paymentStatus === 'paid' ? item.total : 0)), 0);
-    const pendingBalance = Math.max(0, group.total - totalPaid);
+    const pendingBalance = rentalContractualBalance(group.total, paymentMethodsFor(group).summary);
     if (pendingBalance > 0) {
       setReturnRegisterPayment(true);
       setReturnPaymentAmount(String(pendingBalance));
@@ -606,12 +638,20 @@ export default function AdminRentalsPage() {
   const handleConfirmReturnGroup = async () => {
     if (!returnModalGroup) return;
     const group = returnModalGroup;
-    const ids = group.items.map(item => item.id);
-    const hasPhysicalDocument = group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType);
+    const delivered = group.items.filter(item => ['delivered', 'Entregado'].includes(item.status));
+    const ids = returnSelectedIds.filter(id => delivered.some(item => item.id === id));
+    const partial = ids.length < delivered.length || delivered.length < group.items.length;
+    if (!ids.length) return false;
+    if (!group.freeTimeMode && returnDamagedUnits > 0 && ids.length > 1) {
+      alert('Selecciona una sola línea para registrar el daño en la bicicleta correcta.');
+      return false;
+    }
+    if (!group.freeTimeMode && !window.confirm('¿Registrar la devolución de ' + ids.length + ' línea(s)?')) return false;
+    const hasPhysicalDocument = delivered.some(item => ids.includes(item.id) && (item.documentCustodyType === 'physical' || !item.documentCustodyType));
     const amountToCollect = Number(returnPaymentAmount) || 0;
 
     const conditionNotesParts: string[] = [];
-    if (hasPhysicalDocument && returnPhysicalDocReturned) {
+    if (hasPhysicalDocument && ids.length === 1 && returnPhysicalDocReturned) {
       conditionNotesParts.push('[CUSTODIA]: Documento de identidad físico devuelto al cliente conforme.');
     }
     if (returnExtraHoursFee > 0) {
@@ -626,7 +666,7 @@ export default function AdminRentalsPage() {
     const finalConditionNotes = conditionNotesParts.join(' | ');
 
     if (group.freeTimeMode) {
-      const row = group.items[0];
+      const row = delivered.find(item => item.id === ids[0])!;
       const storageKey = `briz_free_time_finish_${row.id}`;
       const fingerprint = JSON.stringify({ sessionId: row.id, damaged: returnDamagedUnits > 0, conditionNotes: finalConditionNotes, documentReturned: returnPhysicalDocReturned });
       let attempt: { fingerprint: string; key: string } | null = null;
@@ -651,10 +691,10 @@ export default function AdminRentalsPage() {
         sessionStorage.removeItem(storageKey);
         const settledGroup: GroupedRental = {
           ...group,
-          total: Number(result.total) || 0,
-          returnedAt: result.closedAt || undefined,
-          status: 'returned',
-          items: group.items.map(item => ({
+          total: group.total - (row.total || 0) + (Number(result.total) || 0),
+          returnedAt: delivered.length === 1 ? result.closedAt || undefined : undefined,
+          status: delivered.length === 1 ? 'returned' : group.status,
+          items: group.items.map(item => item.id === row.id ? {
             ...item,
             status: 'returned',
             total: Number(result.total) || 0,
@@ -663,14 +703,15 @@ export default function AdminRentalsPage() {
             freeTimeElapsedMilliseconds: result.elapsedMilliseconds,
             freeTimeElapsedSeconds: result.elapsedSeconds,
             freeTimePricing: result.pricing,
-          })),
+            freeTimeState: 'closed',
+          } : item),
         };
         setReturnModalGroup(null);
         alert(`Devolución registrada por el servidor. Tiempo real: ${formatElapsedHms(result.elapsedMilliseconds)}. Total liquidado: Bs. ${(Number(result.total) || 0).toFixed(2)}.${(result.pricing as Record<string, unknown> | undefined)?.status === 'excess_review' ? ' El exceso sobre 8 horas queda pendiente de revisión y no se considerará pagado por completo.' : ''}`);
         if ((Number(result.total) || 0) > 0) {
           openPaymentDialog(settledGroup);
           setPaymentAmount(String(Number(result.total).toFixed(2)));
-        } else setFreeTimeReceiptGroup(settledGroup);
+        } else if (group.items.length === 1) setFreeTimeReceiptGroup(settledGroup);
         return true;
       } catch (error) {
         alert(`Error al finalizar Tiempo Libre: ${error instanceof Error ? error.message : 'Puedes reintentar sin duplicar la devolución.'}`);
@@ -681,7 +722,7 @@ export default function AdminRentalsPage() {
     try {
       const completed = await runExclusiveAction(group.id, 'return', async () => {
         // 1. If payment is recorded on return, write it cleanly into the payment ledger
-        if (returnRegisterPayment && amountToCollect > 0) {
+        if (!partial && returnRegisterPayment && amountToCollect > 0) {
           await recordRentalPaymentMovement({
             rentalIds: ids,
             type: 'receipt',
@@ -697,7 +738,7 @@ export default function AdminRentalsPage() {
         await runAdminRentalAction('return', ids, {
           damagedUnits: returnDamagedUnits,
           conditionNotes: finalConditionNotes || undefined,
-          ...(hasPhysicalDocument ? { documentReturned: returnPhysicalDocReturned } : {}),
+          ...(hasPhysicalDocument && ids.length === 1 ? { documentReturned: returnPhysicalDocReturned } : {}),
         });
       });
       if (!completed) return false;
@@ -708,7 +749,7 @@ export default function AdminRentalsPage() {
 
     setReturnModalGroup(null);
     if (selected?.id === group.id) setSelected(null);
-    alert(
+    alert(partial ? 'Devolución registrada para las líneas seleccionadas.' :
       returnDamagedUnits > 0
         ? 'Devolución registrada. Las unidades dañadas quedaron apartadas en Mantenimiento/Taller, los pagos fueron registrados y los demás artículos volvieron al stock disponible.'
         : '¡Devolución y cierre registrados con éxito! Pagos liquidados y unidades devueltas al stock disponible.'
@@ -734,7 +775,7 @@ export default function AdminRentalsPage() {
     setPaymentReference('');
     setPaymentReason('');
     setPaymentConfirmed(false);
-    paymentIdempotencyKeyRef.current = crypto.randomUUID().replaceAll('-', '');
+    paymentAttemptRef.current = null;
   };
 
   const handleRecordPaymentMovement = async () => {
@@ -743,13 +784,20 @@ export default function AdminRentalsPage() {
     try {
       let movementRecorded: { movementId: string } | null = null;
       const completed = await runExclusiveAction(group.id, 'payment', async () => {
-        const paymentInput = {
-          rentalIds: group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
-          actualAt: new Date().toISOString(), idempotencyKey: paymentIdempotencyKeyRef.current,
+        const payable = group.freeTimeMode && group.items.find(item =>
+          item.freeTimeState === 'closed' && Number(item.total) > 0
+          && ['settled', 'excess_review'].includes(String(item.freeTimePricing?.status || '')));
+        const paymentData = {
+          rentalIds: payable ? [payable.id] : group.items.map(item => item.id), type: paymentType, amount: Number(paymentAmount), method: paymentMethod,
           ...(paymentReference ? { referenceMovementId: paymentReference } : {}), ...(paymentReason.trim() ? { reason: paymentReason.trim() } : {}),
           ...(paymentType === 'receipt' && paymentMethod !== 'Efectivo' ? { confirmedReceived: paymentConfirmed } : {}),
           ...(paymentType !== 'receipt' ? { confirmed: paymentConfirmed } : {}),
         };
+        const fingerprint = JSON.stringify(paymentData);
+        if (paymentAttemptRef.current?.fingerprint !== fingerprint) {
+          paymentAttemptRef.current = { fingerprint, actualAt: new Date().toISOString(), idempotencyKey: crypto.randomUUID().replaceAll('-', '') };
+        }
+        const paymentInput = { ...paymentData, actualAt: paymentAttemptRef.current.actualAt, idempotencyKey: paymentAttemptRef.current.idempotencyKey };
         movementRecorded = group.freeTimeMode
           ? await recordFreeTimePayment(paymentInput)
           : await recordRentalPaymentMovement(paymentInput);
@@ -767,7 +815,8 @@ export default function AdminRentalsPage() {
         ...(paymentReference ? { referenceMovementId: paymentReference } : {}),
       }]);
       setPaymentModalGroup(null);
-      if (group.freeTimeMode && paymentType === 'receipt') {
+      if (group.freeTimeMode && group.items.length > 1 && paymentType === 'receipt') setFreeTimeReceiptGroup(group);
+      if (group.freeTimeMode && group.items.length === 1 && paymentType === 'receipt') {
         const paidAfter = Math.round(((Number(group.items[0]?.amountPaid) || 0) + Number(paymentAmount)) * 100) / 100;
         const excessPending = (group.items[0]?.freeTimePricing?.status === 'excess_review');
         setFreeTimeReceiptGroup({
@@ -975,15 +1024,18 @@ export default function AdminRentalsPage() {
     return (item.wheelSizes || []).reduce((sum, wheel) => sum + (wizardAvailability.stockByItemAndSize.get(`${itemId}::${wheel.size}`) || 0), 0);
   };
 
+  const custodyUnits = newRentalCart.filter(line => line.product.itemType === 'bike' || Array.isArray(line.product.components))
+    .flatMap(line => Array.from({ length: line.quantity }, (_, i) => ({
+      key: JSON.stringify([line.product.id, line.selectedWheelSize, line.componentSelections, i]),
+      label: line.product.name + (line.selectedWheelSize ? ' · Aro ' + line.selectedWheelSize : ''),
+    })));
+
   const setRentalFreeTimeMode = (enabled: boolean) => {
     if (enabled && newRentalFlow !== 'immediate') return;
     if (enabled && newRentalCart.length > 0) {
-      const compatible = newRentalCart.length === 1
-        && newRentalCart[0].quantity === 1
-        && newRentalCart[0].product.itemType === 'bike'
-        && newRentalCart[0].product.components === undefined;
+      const compatible = newRentalCart.every(item => item.product.itemType === 'bike' && item.product.components === undefined);
       if (!compatible) {
-        alert('Tiempo Libre admite una bicicleta individual por sesión. Retira los productos adicionales para continuar.');
+        alert('Tiempo Libre admite bicicletas individuales. Retira los otros productos para continuar.');
         return;
       }
     }
@@ -1003,7 +1055,7 @@ export default function AdminRentalsPage() {
         />
         <span>Tiempo Libre — calcular según el tiempo utilizado</span>
       </label>
-      {isFreeTime && <p className="pl-6 text-[10px] leading-relaxed text-amber-100/80">Se liquida al devolver. La hora de salida la registra el servidor al confirmar la entrega. Una sesión admite una bicicleta individual.</p>}
+      {isFreeTime && <p className="pl-6 text-[10px] leading-relaxed text-amber-100/80">Se liquida al devolver. La hora de salida la registra el servidor al confirmar la entrega. Cada bicicleta tiene su propio cronómetro.</p>}
     </div>
   ) : null;
 
@@ -1027,8 +1079,7 @@ export default function AdminRentalsPage() {
 
   const addToCart = (product: any, isCombo = false) => {
     if (isFreeTime) {
-      if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre se inicia con una bicicleta individual.'); return; }
-      if (newRentalCart.length > 0) { alert('Tiempo Libre permite una bicicleta por sesión.'); return; }
+      if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre admite bicicletas individuales, no combinados ni accesorios.'); return; }
     }
     let size = '';
     if (!isCombo && product.hasWheelSizes && product.wheelSizes) {
@@ -1063,6 +1114,11 @@ export default function AdminRentalsPage() {
       item.selectedWheelSize === size &&
       JSON.stringify(item.componentSelections || []) === JSON.stringify(componentSelections)
     );
+
+    if (isFreeTime && ((existingIdx >= 0 ? newRentalCart[existingIdx].quantity : 0) >= getWizardSlotStock(product.id, size || undefined)
+      || newRentalCart.reduce((count, item) => count + item.quantity, 0) >= 20)) {
+      alert('No hay más bicicletas disponibles para agregar a este grupo.'); return;
+    }
 
     if (existingIdx >= 0) {
       const cartCopy = [...newRentalCart];
@@ -1127,15 +1183,25 @@ export default function AdminRentalsPage() {
     const selectedCustomer = newRentalSelectedCustomerId
       ? customers.find(customer => customer.id === newRentalSelectedCustomerId)
       : undefined;
-    if (newRentalDocumentType === 'digital' && !selectedCustomer) {
+    const perBikeCustody = custodyUnits.length > 1
+      ? custodyUnits.map(unit => {
+        const document = unitDocuments[unit.key] || {type: 'pending' as const, note: ''};
+        return document.type === 'digital' ? { type: 'pending' as const, note: document.note } : document;
+      }) : undefined;
+    const digitalUnits = newRentalFlow === 'immediate' && custodyUnits.length > 1
+      ? custodyUnits.map((unit, index) => ({ unit, index })).filter(({ unit }) => unitDocuments[unit.key]?.type === 'digital') : [];
+    if (digitalUnits.some(({ unit }) => !unitDocumentFiles[unit.key])) {
+      alert('Adjunta una fotografía para cada documento digital seleccionado.'); return;
+    }
+    const needsPrivateDocument = newRentalDocumentType === 'digital';
+    if (needsPrivateDocument && !selectedCustomer) {
       alert('La identificación digital debe estar guardada en los archivos privados de un cliente existente.'); return;
     }
 
     if (isFreeTime) {
       const item = newRentalCart[0];
-      if (newRentalFlow !== 'immediate' || newRentalCart.length !== 1 || newRentalCart[0].quantity !== 1
-          || item.product.itemType !== 'bike' || item.product.components !== undefined) {
-        alert('Tiempo Libre requiere una sola bicicleta individual y una entrega inmediata.'); return;
+      if (newRentalFlow !== 'immediate' || !item || newRentalCart.some(line => line.product.itemType !== 'bike' || line.product.components !== undefined)) {
+        alert('Tiempo Libre requiere bicicletas individuales y una entrega inmediata.'); return;
       }
       const customerPhone = newRentalQuickPhone.trim();
       const store = newRentalStore || (adminProfile?.store && adminProfile.store !== 'all' ? adminProfile.store : String(item.product.store || 'Cochabamba'));
@@ -1143,13 +1209,16 @@ export default function AdminRentalsPage() {
         alert('La sucursal seleccionada no coincide con la sucursal de esta bicicleta.'); return;
       }
       const draft = {
-        itemId: item.product.id,
+        bikes: newRentalCart.flatMap(line => Array.from({ length: line.quantity }, () => ({
+          itemId: line.product.id,
+          ...(line.selectedWheelSize ? { wheelSize: line.selectedWheelSize } : {}),
+        }))),
         store,
-        ...(item.selectedWheelSize ? { wheelSize: item.selectedWheelSize } : {}),
         ...(selectedCustomer ? { customerId: selectedCustomer.id } : {}),
         ...(!selectedCustomer ? { quickPhone: customerPhone } : {}),
         ...(!selectedCustomer && newRentalQuickName.trim() ? { customerName: newRentalQuickName.trim() } : {}),
-        documentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' as const : newRentalDocumentType === 'digital' ? 'digital' as const : 'pending' as const,
+        documentCustodyType: needsPrivateDocument ? 'digital' as const : newRentalDocumentType === 'fisico' ? 'physical' as const : 'pending' as const,
+        ...(perBikeCustody ? { unitCustody: perBikeCustody } : {}),
         ...(newRentalDocumentCustody.trim() ? { documentCustodyNote: newRentalDocumentCustody.trim() } : {}),
       };
       manualCreateLockRef.current = true;
@@ -1161,6 +1230,12 @@ export default function AdminRentalsPage() {
         const idempotencyKey = saved?.fingerprint === fingerprint && saved.key ? saved.key : `ft_${crypto.randomUUID().replaceAll('-', '')}`;
         sessionStorage.setItem(key, JSON.stringify({ fingerprint, key: idempotencyKey }));
         const result = await startFreeTimeRental({ ...draft, idempotencyKey });
+        for (const { unit, index } of digitalUnits) {
+          const rentalId = result.sessionIds?.[index] || (index === 0 ? result.sessionId : '');
+          if (!rentalId) throw new Error('La operación fue creada, pero no se encontró la bicicleta para adjuntar su documento. Reintenta sin cambiar los datos.');
+          try { await uploadRentalCustodyDocument(rentalId, unitDocumentFiles[unit.key]); }
+          catch (error) { throw new Error(`El grupo ${result.reservationCode} ya fue creado. No se guardó el documento de la bicicleta ${index + 1}: ${error instanceof Error ? error.message : 'error de carga'}. Corrige el archivo y reintenta sin cambiar la operación.`); }
+        }
         sessionStorage.removeItem(key);
         setNewRentalModalOpen(false);
         if (!selectedCustomer) {
@@ -1233,7 +1308,8 @@ export default function AdminRentalsPage() {
         ...(newRentalQuickName.trim() ? { adminCustomerName: newRentalQuickName.trim() } : {}),
       } : {}),
       ...(newRentalFlow === 'immediate' ? {
-        adminDocumentCustodyType: newRentalDocumentType === 'fisico' ? 'physical' : newRentalDocumentType === 'digital' ? 'digital' : 'pending',
+        adminDocumentCustodyType: needsPrivateDocument ? 'digital' : newRentalDocumentType === 'fisico' ? 'physical' : 'pending',
+        ...(perBikeCustody ? { adminUnitCustody: perBikeCustody } : {}),
         ...(newRentalDocumentCustody.trim() ? { adminDocumentCustodyNote: newRentalDocumentCustody.trim() } : {}),
       } : {}),
       adminNotes: combinedNotes,
@@ -1259,6 +1335,12 @@ export default function AdminRentalsPage() {
       const paymentActualAt = saved?.fingerprint === fingerprint && saved.paymentActualAt ? saved.paymentActualAt : new Date().toISOString();
       sessionStorage.setItem(storageKey, JSON.stringify({ fingerprint, key: idempotencyKey, paymentActualAt }));
       const result = await createRentalGroup({ ...booking, idempotencyKey });
+      for (const { unit, index } of digitalUnits) {
+        const rentalId = result.rentalIds[index];
+        if (!rentalId) throw new Error('La reserva fue creada, pero no se encontró la bicicleta para adjuntar su documento. Reintenta sin cambiar los datos.');
+        try { await uploadRentalCustodyDocument(rentalId, unitDocumentFiles[unit.key]); }
+        catch (error) { throw new Error(`La reserva ${result.reservationCode} ya fue creada. No se guardó el documento de la bicicleta ${index + 1}: ${error instanceof Error ? error.message : 'error de carga'}. Corrige el archivo y reintenta sin cambiar la operación.`); }
+      }
 
       if (newRentalForm.paymentStatus === 'paid') {
         await recordRentalPaymentMovement({
@@ -1400,6 +1482,8 @@ export default function AdminRentalsPage() {
               const itemWheelSizes = item.type === 'single' && item.hasWheelSizes ? item.wheelSizes || [] : [];
               const cardSizeKey = item.id;
               const activeSize = selectedSizes[cardSizeKey] || itemWheelSizes.find(wheel => getWizardSlotStock(item.id, wheel.size) > 0)?.size || '';
+              const selectedQuantity = newRentalCart.filter(line => line.product.id === item.id && (line.selectedWheelSize || '') === activeSize)
+                .reduce((count, line) => count + line.quantity, 0);
 
               return (
                 <div key={item.id} data-testid={`rental-catalog-card-${item.id}`} className="bg-black/20 border border-white/5 rounded-2xl p-4 flex flex-col justify-between hover:border-brand-yellow/30 transition-all">
@@ -1448,6 +1532,7 @@ export default function AdminRentalsPage() {
                       <div className="space-y-1">
                         <label className="text-[9px] text-white/30 font-bold uppercase tracking-wider">Seleccionar Aro</label>
                         <select
+                          aria-label={'Seleccionar aro de ' + item.name}
                           value={activeSize}
                           onChange={e => setSelectedSizes({ ...selectedSizes, [cardSizeKey]: e.target.value })}
                           className="w-full bg-black/35 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white outline-none focus:border-brand-yellow"
@@ -1495,7 +1580,8 @@ export default function AdminRentalsPage() {
 
                     <Button
                       type="button"
-                      disabled={stock === 0 || (isFreeTime && (isCombo || item.itemType !== 'bike' || newRentalCart.length > 0))}
+                      disabled={stock === 0 || (isFreeTime && (isCombo || item.itemType !== 'bike'
+                        || selectedQuantity >= stock || newRentalCart.reduce((count, line) => count + line.quantity, 0) >= 20))}
                       onClick={() => addToCart(item, isCombo)}
                       className="w-full h-9 bg-brand-yellow hover:bg-brand-yellow-light text-brand-black text-xs font-black uppercase rounded-xl cursor-pointer"
                     >
@@ -1579,7 +1665,8 @@ export default function AdminRentalsPage() {
                           <button
                             type="button"
                             aria-label={`Aumentar cantidad de ${item.product.name}`}
-                            disabled={isFreeTime}
+                            disabled={isFreeTime && (item.quantity >= getWizardSlotStock(item.product.id, item.selectedWheelSize || undefined)
+                              || newRentalCart.reduce((count, line) => count + line.quantity, 0) >= 20)}
                             onClick={() => {
                               const cartCopy = [...newRentalCart];
                               cartCopy[idx].quantity += 1;
@@ -2206,6 +2293,23 @@ export default function AdminRentalsPage() {
 
         {newRentalFlow === 'immediate' && <section className="space-y-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4" aria-label="Registro rápido del cliente">
           <div><h4 className="text-xs font-black uppercase text-amber-200">Registro rápido para entregar</h4><p className="mt-1 text-[11px] text-white/60">Ingresa un teléfono válido o vincula una ficha existente. La dirección, el CI y las fotos pueden completarse después.</p></div>
+          {custodyUnits.length > 1 && <fieldset className="space-y-2 text-xs text-white">
+            <legend className="font-bold">Custodia por bicicleta</legend>
+            {custodyUnits.map((unit, index) => {
+              const value = unitDocuments[unit.key] || { type: 'pending', note: '' };
+              return <div key={unit.key} className="grid min-w-0 gap-1 sm:grid-cols-2">
+                <label className="sm:col-span-2">{index + 1}. {unit.label}</label>
+                <select aria-label={'Tipo de custodia bicicleta ' + (index + 1)} value={value.type} className="min-w-0 rounded-lg bg-brand-charcoal p-2" onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, type: event.target.value as (typeof unitDocuments)[string]['type'] } }))}>
+                  <option value="pending">Pendiente</option><option value="physical">Físico</option><option value="digital">Fotografía digital privada</option><option value="exception">Excepción justificada</option>
+                </select>
+                <Input aria-label={'Referencia de custodia bicicleta ' + (index + 1)} placeholder={value.type === 'exception' ? 'Motivo de la excepción' : 'Referencia sin número de documento'} maxLength={100} value={value.note} onChange={event => setUnitDocuments(current => ({ ...current, [unit.key]: { ...value, note: event.target.value } }))} />
+                {value.type === 'digital' && <input aria-label={'Fotografía de documento bicicleta ' + (index + 1)} type="file" accept="image/jpeg,image/png,image/webp" className="max-w-full sm:col-span-2" onChange={event => {
+                  const file = event.target.files?.[0];
+                  setUnitDocumentFiles(current => { const next = { ...current }; if (file) next[unit.key] = file; else delete next[unit.key]; return next; });
+                }} />}
+              </div>;
+            })}
+          </fieldset>}
           <Button type="button" variant="outline" onClick={() => openCustomerPicker('wizard')} className="h-10 w-full border-white/20 bg-black/30 font-bold text-white hover:bg-white/10 hover:text-white">
             {newRentalSelectedCustomerId ? 'Cambiar cliente seleccionado' : 'Seleccionar cliente de la lista'}
           </Button>
@@ -2367,6 +2471,8 @@ export default function AdminRentalsPage() {
               setNewRentalFlow('immediate');
               setIsFreeTime(false);
               setNewRentalDocumentType('pendiente');
+              setUnitDocuments({});
+              setUnitDocumentFiles({});
               setNewRentalDocumentCustody('');
               setNewRentalQuickPhone('');
               setNewRentalQuickName('');
@@ -2672,7 +2778,7 @@ export default function AdminRentalsPage() {
                     ))}
                   </div>
                   <p className="text-white/50 text-[10px] font-bold mt-1.5 uppercase">
-                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · <FreeTimeClock startedAtMs={g.items[0]?.startTimestamp} /> · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
+                    {g.freeTimeMode && g.status === 'delivered' ? <>En curso · {g.items.filter(item => item.freeTimeState === 'active').map((item, index) => <span key={item.id}> #{index + 1} <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={item.startTimestamp} /></span>)} · teléfono {g.customerPhone || 'pendiente'} · Cobros: {paymentMethodsFor(g).label}</> : <>Agendado: {g.items[0]?.date} a las {g.items[0]?.pickupTime} • Duración: {g.items[0]?.duration} • Cobros: {paymentMethodsFor(g).label}</>}
                   </p>
                 </div>
 
@@ -2739,14 +2845,11 @@ export default function AdminRentalsPage() {
 
       {/* RETURN MODAL (WITH OPTIONAL DAMAGE / MAINTENANCE / LATE FEE / SETTLEMENT) */}
       <Dialog open={!!returnModalGroup} onOpenChange={v => { if (!v && (!returnModalGroup || !busyActionByGroup[returnModalGroup.id])) setReturnModalGroup(null); }}>
-        <DialogContent className="max-w-lg bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6 font-sans">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-lg max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6 font-sans">
           {returnModalGroup && (() => {
-            const groupMovements = rentalPaymentMovements.filter(m => m.reservationCode === returnModalGroup.reservationCode);
-            const receipts = groupMovements.filter(m => m.type === 'receipt');
-            const refunds = groupMovements.filter(m => m.type === 'refund');
-            const legacyRows = groupMovements.length === 0 ? returnModalGroup.items.filter(item => item.paymentStatus === 'paid') : [];
-            const totalPaid = receipts.reduce((sum, m) => sum + (Number(m.amount) || 0), 0) + legacyRows.reduce((sum, item) => sum + (Number(item.amountPaid) || Number(item.total) || 0), 0) - refunds.reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
-            const pendingBalance = Math.max(0, returnModalGroup.total - totalPaid);
+            const methodSummary = paymentMethodsFor(returnModalGroup).summary;
+            const totalPaid = methodSummary.grossReceipts;
+            const pendingBalance = rentalContractualBalance(returnModalGroup.total, methodSummary);
             const totalAdjustments = (Number(returnExtraHoursFee) || 0) + (Number(returnDamageFee) || 0);
             const finalTotalToSettle = pendingBalance + totalAdjustments;
 
@@ -2762,11 +2865,22 @@ export default function AdminRentalsPage() {
                 <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 text-xs space-y-1.5">
                   <p className="text-white/50 font-bold uppercase text-[9px]">Cliente: {returnModalGroup.customerName}</p>
                   {returnModalGroup.freeTimeMode && <p className="font-bold text-amber-200">Tiempo Libre · el servidor calculará duración y tarifa al confirmar la devolución.</p>}
-                  {returnModalGroup.items.map((item, idx) => (
-                    <p key={idx} className="text-white font-black">
-                      • {item.quantity}x {item.productName} {item.selectedWheelSize ? `(Aro ${item.selectedWheelSize})` : ''}
-                    </p>
-                  ))}
+                  {returnModalGroup.items.map((item, idx) => {
+                    const canReturn = ['delivered', 'Entregado'].includes(item.status);
+                    const label = (idx + 1) + '. ' + item.quantity + ' × ' + item.productName
+                      + (item.selectedWheelSize ? ' · Aro ' + item.selectedWheelSize : '');
+                    return <label key={item.id} className="flex items-start gap-2 text-white">
+                      {<input type={returnModalGroup.freeTimeMode ? 'radio' : 'checkbox'} name={returnModalGroup.freeTimeMode ? 'free-time-return-row' : undefined} disabled={!canReturn || Boolean(busyActionByGroup[returnModalGroup.id])} checked={canReturn && returnSelectedIds.includes(item.id)}
+                        onChange={event => {
+                          setReturnRegisterPayment(false);
+                          setReturnPhysicalDocReturned(false);
+                          setReturnSelectedIds(ids => returnModalGroup.freeTimeMode ? [item.id] : event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id));
+                        }} />}
+                      <span>{label} · {canReturn ? 'Entregada' : item.status}{item.freeTimeMode && canReturn && <> · <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={item.startTimestamp} /></>}</span>
+                    </label>;
+                  })}
+                  {!returnModalGroup.freeTimeMode && returnSelectedIds.length < returnModalGroup.items.length &&
+                    <p className="text-amber-200">Registra los pagos y la devolución de documentos por separado.</p>}
                 </div>
 
                 {/* Financial Summary */}
@@ -2779,6 +2893,7 @@ export default function AdminRentalsPage() {
                     <span>Pagos ya registrados:</span>
                     <span className="font-mono font-bold text-emerald-400">Bs. {totalPaid}</span>
                   </div>
+                  {methodSummary.refunds > 0 && <div className="flex justify-between items-center text-white/60"><span>Reembolsos:</span><span>Bs. {methodSummary.refunds.toFixed(2)}</span></div>}
                   <div className="flex justify-between items-center text-white/80 border-t border-white/10 pt-1.5 font-bold">
                     <span>Saldo pendiente base:</span>
                     <span className="font-mono text-brand-yellow">Bs. {pendingBalance}</span>
@@ -2855,7 +2970,7 @@ export default function AdminRentalsPage() {
                     </label>
                   </div>
 
-                  {returnRegisterPayment && (
+                  {returnRegisterPayment && returnSelectedIds.length === returnModalGroup.items.length && (
                     <div className="grid grid-cols-2 gap-2 pt-2">
                       <select
                         value={returnPaymentMethod}
@@ -2878,7 +2993,8 @@ export default function AdminRentalsPage() {
                 </div>}
 
                 {/* Physical ID document return */}
-                {returnModalGroup.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
+                {returnSelectedIds.length > 1 && returnModalGroup.items.some(item => returnSelectedIds.includes(item.id) && item.documentCustodyType === 'physical') && <p className="text-xs text-amber-200">Registra la devolución de cada documento físico por separado desde el detalle del alquiler.</p>}
+                {returnSelectedIds.length === 1 && returnModalGroup.items.some(item => returnSelectedIds.includes(item.id) && (item.documentCustodyType === 'physical' || !item.documentCustodyType)) && <div className="flex items-center gap-2 p-3 bg-white/5 rounded-xl border border-white/5">
                   <input
                     type="checkbox"
                     id="docReturned"
@@ -2928,7 +3044,7 @@ export default function AdminRentalsPage() {
 
       {/* Auditable receipt, refund and correction entry. */}
       <Dialog open={!!paymentModalGroup} onOpenChange={open => { if (!open && (!paymentModalGroup || !busyActionByGroup[paymentModalGroup.id])) setPaymentModalGroup(null); }}>
-        <DialogContent className="max-w-md w-[95vw] bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-md max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6">
           {paymentModalGroup && (() => {
             const group = paymentModalGroup;
             const groupMovements = rentalPaymentMovements.filter(m => m.reservationCode === group.reservationCode);
@@ -2951,7 +3067,7 @@ export default function AdminRentalsPage() {
                 <p>Reembolsado <strong>Bs. {refundedTotal.toFixed(2)}</strong></p><p>Corregido <strong>Bs. {correctedTotal.toFixed(2)}</strong></p>
                 <p>Efectivo neto <strong>Bs. {(grossReceipts - refundedTotal).toFixed(2)}</strong></p>
                 <p>Ingreso neto reconocido <strong>Bs. {(grossReceipts - refundedTotal - correctedTotal).toFixed(2)}</strong></p>
-                <p>Pendiente <strong>Bs. {Math.max(0, group.total - grossReceipts).toFixed(2)}</strong></p>
+                <p>Pendiente <strong>Bs. {rentalContractualBalance(group.total, methodSummary).toFixed(2)}</strong></p>
                 <p className="col-span-2 break-words">Métodos de cobro: <strong>{paymentMethodsFor(group).label}</strong></p>
                 {methodSummary.legacyUnspecified && <p className="col-span-2 text-amber-200">El registro histórico no identifica el método de pago.</p>}
               </div>
@@ -2970,30 +3086,39 @@ export default function AdminRentalsPage() {
       </Dialog>
 
       <Dialog open={!!freeTimeReceiptGroup} onOpenChange={open => { if (!open) setFreeTimeReceiptGroup(null); }}>
-        <DialogContent className="max-w-md w-[95vw] bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-md max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6">
           {freeTimeReceiptGroup && (() => {
             const group = freeTimeReceiptGroup;
-            const row = group.items[0];
             const methodSummary = paymentMethodsFor(group).summary;
-            const paid = methodSummary.hasLedger ? methodSummary.netReceipts : Number(row.amountPaid) || 0;
-            const pricingStatus = String(row.freeTimePricing?.status || 'rate_unavailable');
+            const paid = methodSummary.grossReceipts;
+            const hasOpenUnits = group.items.some(row => row.freeTimeState === 'active');
+            const hasExcess = group.items.some(row => row.freeTimePricing?.status === 'excess_review');
+            const hasMissingRate = group.items.some(row => row.freeTimeState === 'closed' && row.freeTimePricing?.status === 'rate_unavailable');
             return <div className="space-y-4">
               <DialogHeader><DialogTitle className="font-black text-white">Comprobante · Tiempo Libre</DialogTitle></DialogHeader>
               <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="font-black text-brand-yellow">{group.reservationCode}</p>
-                <p className="mt-2">{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ` · Aro ${row.selectedWheelSize}` : ''}</p>
                 <p className="text-white/60">Cliente: {group.customerName}{group.customerPhone ? ` · ${group.customerPhone}` : ''}</p>
-                <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
-                <p className="text-white/60">Devolución: {row.returnedAt ? formatDateTime(row.returnedAt) : 'Hora autorizada por el servidor'}</p>
-                <p className="text-white/60">Duración exacta: <span className="font-mono tabular-nums text-white">{formatElapsedHms(row.freeTimeElapsedMilliseconds)}</span></p>
+                {group.items.map(row => <section key={row.id} className="mt-2 border-t border-white/10 pt-2">
+                  <p>{row.productNameSnapshot || row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
+                  <p className="text-white/60">Salida: {row.freeTimeStartedAt ? formatDateTime(row.freeTimeStartedAt) : 'Registrada por servidor'}</p>
+                  {row.freeTimeState === 'active' ? <p>En curso</p> : <>
+                    <p className="text-white/60">Devolución: {row.returnedAt ? formatDateTime(row.returnedAt) : 'Hora autorizada por el servidor'}</p>
+                    <p className="text-white/60">Duración exacta: <span className="font-mono tabular-nums text-white">{formatElapsedHms(row.freeTimeElapsedMilliseconds)}</span></p>
+                    {group.items.length > 1 && <p>Liquidado: Bs. {(row.total || 0).toFixed(2)}</p>}
+                  </>}
+                </section>)}
+
               </div>
               <div className="space-y-1 rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="flex justify-between"><span>Total liquidado</span><strong>Bs. {group.total.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Pagos registrados</span><strong>Bs. {paid.toFixed(2)}</strong></p>
-                <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {Math.max(0, group.total - paid).toFixed(2)}</strong></p>
+                {methodSummary.refunds > 0 && <p className="flex justify-between"><span>Reembolsos</span><strong>Bs. {methodSummary.refunds.toFixed(2)}</strong></p>}
+                <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {rentalContractualBalance(group.total, methodSummary).toFixed(2)}</strong></p>
                 <p className="break-words text-xs text-white/65">Métodos: {paymentMethodsFor(group).label}</p>
-                {pricingStatus === 'excess_review' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
-                {pricingStatus === 'rate_unavailable' && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
+                {hasOpenUnits && <p role="status" className="text-xs text-amber-200">Quedan bicicletas en curso. El importe liquidado es parcial.</p>}
+                {hasExcess && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}
+                {hasMissingRate && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">No hay una tarifa capturada para liquidar esta sesión.</p>}
               </div>
               <Button className="w-full bg-brand-yellow font-black text-brand-black" onClick={() => setFreeTimeReceiptGroup(null)}>Cerrar comprobante</Button>
             </div>;
@@ -3003,7 +3128,7 @@ export default function AdminRentalsPage() {
 
       {/* RESERVATION DETAIL MODAL */}
       <Dialog open={!!selected} onOpenChange={v => { if (!v && (!selected || !busyActionByGroup[selected.id])) setSelected(null); }}>
-        <DialogContent className="max-w-4xl w-[95vw] max-h-[90vh] overflow-y-auto bg-brand-charcoal border border-white/10 text-white p-0 rounded-3xl">
+        <DialogContent className="max-w-4xl w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white p-0 rounded-3xl">
           {selected && (
             <>
               <DialogHeader className="p-6 border-b border-white/5 flex flex-row items-center justify-between">
@@ -3163,26 +3288,80 @@ export default function AdminRentalsPage() {
                     })()}
                   </div>
 
-                  {selected.freeTimeMode && <div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
+                  {<div className="bg-black/40 p-4 rounded-2xl border border-white/5 space-y-2">
                     <h4 className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">Custodia de identificación</h4>
-                    <p className="text-xs text-white/70">Tipo: {selected.items[0]?.documentCustodyType || 'pending'} · Estado: {selected.items[0]?.documentCustodyStatus || 'pending'}</p>
+                    {selected.items.map((row, index) => <section key={row.id} className="space-y-2 border-t border-white/10 pt-2">
+                      <p className="text-xs font-bold text-white">{index + 1}. {row.productName}{row.selectedWheelSize ? ' · Aro ' + row.selectedWheelSize : ''}</p>
+                      {row.freeTimeState === 'active' && <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={row.startTimestamp} />}
+                      {row.freeTimeState === 'closed' && <p className="text-xs text-white/70">Duración {formatElapsedHms(row.freeTimeElapsedMilliseconds)} · Bs. {(row.total || 0).toFixed(2)}</p>}
+                      {row.documentCustodyNote && <p className="text-xs text-white/70">{row.documentCustodyNote}</p>}
+                    <p className="text-xs text-white/70">Tipo: {row.documentCustodyType || 'pending'} · Estado: {row.documentCustodyStatus || 'pending'}</p>
+                    {(!row.documentCustodyType || row.documentCustodyType === 'pending') && <label className="block text-xs text-white">Adjuntar fotografía privada
+                      <input type="file" accept="image/jpeg,image/png,image/webp" disabled={custodySaving} className="block max-w-full text-xs" onChange={async event => {
+                        const file = event.target.files?.[0]; event.target.value = '';
+                        if (!file) return;
+                        setCustodySaving(true);
+                        try {
+                          const documentId = await uploadRentalCustodyDocument(row.id, file);
+                          setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, documentCustodyType: 'digital', documentCustodyStatus: 'verified', rentalPrivateDocumentId: documentId } : item) });
+                        } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo guardar el documento.'); }
+                        finally { setCustodySaving(false); }
+                      }} />
+                    </label>}
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      const popup = window.open('', '_blank');
+                      if (!popup) { alert('Permite ventanas emergentes para abrir el documento privado.'); return; }
+                      popup.opener = null;
+                      setCustodySaving(true);
+                      try {
+                        const result = await httpsCallable<{ rentalId: string }, { url: string }>(functions, 'getRentalCustodyDocument')({ rentalId: row.id });
+                        if (result.data.url.startsWith('data:image/')) {
+                          const image = popup.document.createElement('img');
+                          image.alt = 'Documento privado'; image.style.maxWidth = '100%'; image.src = result.data.url;
+                          popup.document.body.appendChild(image);
+                        } else popup.location.href = result.data.url;
+                      } catch (error) { popup.close(); alert(error instanceof Error ? error.message : 'No se pudo abrir el documento.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Ver documento privado</Button>}
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && row.documentCustodyStatus !== 'returned' && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      if (!confirm('¿Confirmas el cierre de custodia de este documento?')) return;
+                      setCustodySaving(true);
+                      try {
+                        await httpsCallable(functions, 'closeRentalCustodyDocument')({ rentalId: row.id });
+                        setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, documentCustodyStatus: 'returned' } : item) });
+                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo cerrar la custodia.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Cerrar custodia digital</Button>}
+                    {row.rentalPrivateDocumentDeleted && <p className="text-xs text-white/60">Archivo eliminado; auditoría conservada.</p>}
+                    {row.rentalPrivateDocumentId && !row.rentalPrivateDocumentDeleted && row.documentCustodyStatus === 'returned' && adminProfile?.role === 'admin' && <Button size="sm" disabled={custodySaving} onClick={async () => {
+                      const reason = prompt('Motivo de eliminación, sin número de identidad:')?.trim();
+                      if (!reason || !confirm('¿Eliminar esta fotografía privada? Se comprobará el plazo de conservación configurado.')) return;
+                      setCustodySaving(true);
+                      try {
+                        await httpsCallable(functions, 'deleteRentalCustodyDocument')({ rentalId: row.id, reason, confirmed: true });
+                        setSelected({ ...selected, items: selected.items.map(item => item.id === row.id ? { ...item, rentalPrivateDocumentDeleted: true } : item) });
+                      } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo eliminar el documento.'); }
+                      finally { setCustodySaving(false); }
+                    }}>Eliminar archivo privado</Button>}
                     <div className="flex flex-wrap gap-2">
-                      {(selected.items[0]?.documentCustodyType === 'physical' ? [selected.items[0]?.documentCustodyStatus === 'returned' ? 'held' : 'returned']
-                        : selected.items[0]?.documentCustodyType === 'digital' ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
-                        const row = selected.items[0];
+                      {(row.documentCustodyType === 'physical' ? [row.documentCustodyStatus === 'returned' ? 'held' : 'returned']
+                        : ['digital', 'exception'].includes(String(row.documentCustodyType)) ? [] : ['held', 'verified']).map(nextStatus => <Button key={nextStatus} size="sm" disabled={custodySaving} onClick={async () => {
                         const confirmed = nextStatus !== 'returned' || confirm('¿Confirmas que el documento físico fue devuelto al cliente?');
                         if (!confirmed) return;
                         setCustodySaving(true);
                         try {
                           await updateFreeTimeDocumentCustody({ sessionId: row.id, status: nextStatus as 'held' | 'returned' | 'verified', idempotencyKey: `doc_${crypto.randomUUID().replaceAll('-', '')}` });
                           const nextType = nextStatus === 'verified' ? 'digital' : 'physical';
-                          const next = { ...selected, items: selected.items.map(item => ({ ...item, documentCustodyType: nextType as Rental['documentCustodyType'], documentCustodyStatus: nextStatus as Rental['documentCustodyStatus'] })) };
+                          const next = { ...selected, items: selected.items.map(item => item.id === row.id ? ({ ...item, documentCustodyType: nextType as Rental['documentCustodyType'], documentCustodyStatus: nextStatus as Rental['documentCustodyStatus'] }) : item) };
                           setSelected(next);
                         } catch (error) { alert(error instanceof Error ? error.message : 'No se pudo actualizar la custodia.'); }
                         finally { setCustodySaving(false); }
                       }} className="border border-white/10 bg-white/5 text-white hover:bg-white/10">{custodySaving ? 'Guardando…' : nextStatus === 'held' ? 'Registrar documento físico recibido' : nextStatus === 'returned' ? 'Marcar documento devuelto' : 'Verificar identificación digital'}</Button>)}
                     </div>
-                    {selected.items[0]?.documentCustodyType === 'digital' && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                    {row.documentCustodyType === 'digital' && !row.rentalPrivateDocumentId && <p className="text-[10px] text-white/50">La identificación digital se guarda en los archivos privados del cliente.</p>}
+                    </section>)}
+                    {selected.status === 'returned' && selected.items.some(row => row.documentCustodyStatus === 'held') &&
+                      <p className="text-xs font-bold text-amber-200">Quedan documentos físicos en custodia.</p>}
                   </div>}
 
                   {/* Rental Products Snapshot Card */}
@@ -3251,7 +3430,7 @@ export default function AdminRentalsPage() {
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">⌛ Duración</span>
-                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.freeTimeMode ? (selected.items[0]?.freeTimeState === 'active' ? <>En curso · <FreeTimeClock startedAtMs={selected.items[0]?.startTimestamp} /></> : formatElapsedHms(selected.items[0]?.freeTimeElapsedMilliseconds)) : selected.items[0]?.duration}</p>
+                      <p className="text-white font-extrabold text-sm mt-1.5">{selected.freeTimeMode ? (selected.items[0]?.freeTimeState === 'active' ? <>En curso · <FreeTimeClock clockOffsetMs={clockOffsetMs} startedAtMs={selected.items[0]?.startTimestamp} /></> : formatElapsedHms(selected.items[0]?.freeTimeElapsedMilliseconds)) : selected.items[0]?.duration}</p>
                     </div>
                     <div className="bg-[#141414] p-4 rounded-xl border border-white/5 flex flex-col justify-between">
                       <span className="text-[9.5px] text-white/30 font-black uppercase tracking-wider">💳 Método Pago</span>

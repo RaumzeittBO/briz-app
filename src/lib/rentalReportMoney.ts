@@ -53,6 +53,11 @@ export interface RentalPaymentMethodSummary {
   legacyUnspecified: boolean;
 }
 
+/** Refunds and accounting corrections do not reopen the contractual balance. */
+export function rentalContractualBalance(total: number, summary: RentalPaymentMethodSummary): number {
+  return Math.max(0, Math.round((total - summary.grossReceipts) * 100) / 100);
+}
+
 export function normalizeReceiptMethod(value?: string): RentalReceiptMethod {
   const method = String(value || '').trim().toLocaleLowerCase();
   if (method === 'efectivo' || method === 'cash') return 'Efectivo';

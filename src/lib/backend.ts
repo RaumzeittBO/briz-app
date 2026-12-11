@@ -179,7 +179,7 @@ export interface FreeTimeSessionView {
     tariffSnapshot: { firstHour: number | null; halfDay: number | null; additionalHour: number | null; fullDay: number | null } | null;
 }
 
-export async function startFreeTimeRental(input: { idempotencyKey: string; itemId: string; store: string; wheelSize?: string; customerId?: string; quickPhone?: string; customerName?: string; documentCustodyType?: 'physical' | 'digital' | 'pending'; documentCustodyNote?: string }): Promise<{ sessionId: string; reservationCode: string; duplicate: boolean }> {
+export async function startFreeTimeRental(input: { idempotencyKey: string; itemId?: string; bikes?: {itemId: string; wheelSize?: string}[]; unitCustody?: {type: 'physical' | 'digital' | 'pending' | 'exception'; note: string}[]; store: string; wheelSize?: string; customerId?: string; quickPhone?: string; customerName?: string; documentCustodyType?: 'physical' | 'digital' | 'pending'; documentCustodyNote?: string }): Promise<{ sessionId: string; sessionIds?: string[]; reservationCode: string; duplicate: boolean }> {
     const result = await httpsCallable<typeof input, { sessionId: string; reservationCode: string; duplicate: boolean }>(functions, 'startFreeTimeRental')(input);
     return result.data;
 }

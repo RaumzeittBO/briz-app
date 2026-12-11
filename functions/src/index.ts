@@ -1,3 +1,5 @@
+import { distributeGroupedDiscount, splitBikeRentalLine } from './groupedRentalLines';
+import { validatePrivateDocumentImage } from './privateDocumentImage';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizedPhoneIdentity } from './phoneIdentity';
 import { exactIndividualRate, usesIndividualDurationRates } from './accessoryRentalRates';
@@ -1006,15 +1008,6 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!Buffer.isBuffer(body) || body.length === 0 || body.length > 10 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(suppliedHash)
-        || createHash('sha256').update(body).digest('hex') !== suppliedHash) {
-        response.status(400).json({ error: 'El archivo debe pesar entre 1 byte y 10 MB.' }); return;
-    }
-    const isJpeg = contentType === 'image/jpeg' && body.length >= 4 && body[0] === 0xff && body[1] === 0xd8 && body.at(-2) === 0xff && body.at(-1) === 0xd9;
-    const isPng = contentType === 'image/png' && body.length >= 8 && body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    const isWebp = contentType === 'image/webp' && body.length >= 12 && body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP';
-    if (!isJpeg && !isPng && !isWebp) { response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida.' }); return; }
-
     const roleRef = db.doc(`adminUsers/${uid}`);
     const customerRef = db.doc(`customers/${customerId}`);
     const [roleSnap, customerSnap] = await Promise.all([roleRef.get(), customerRef.get()]);
@@ -1028,6 +1021,9 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     if (role.role === 'manager' && role.store !== 'all' && customer.store !== role.store) {
         response.status(403).json({ error: 'El cliente pertenece a otra sucursal.' }); return;
+    }
+    if (!await validatePrivateDocumentImage(body, contentType, suppliedHash)) {
+        response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida de hasta 10 MB con una huella correcta.' }); return;
     }
 
     const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
@@ -1068,6 +1064,183 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
 });
 
+/** Store a group identity image privately; never expose its storage path to clients. */
+export const uploadRentalCustodyDocument = onRequest({
+    cors: [/^https:\/\/(?:[a-z0-9-]+\.)?briz\.com\.bo$/, /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/],
+}, async (request, response) => {
+    if (request.method !== 'POST') { response.status(405).json({ error: 'Método no permitido.' }); return; }
+    const token = String(request.headers.authorization || '').match(/^Bearer\s+(.+)$/i)?.[1];
+    let uid: string;
+    try { if (!token) throw new Error('missing token'); uid = (await getAuth().verifyIdToken(token)).uid; }
+    catch { response.status(401).json({ error: 'Inicia sesión para subir el documento.' }); return; }
+    const rentalId = cleanString(request.headers['x-rental-id'], 150);
+    const hash = cleanString(request.headers['x-file-sha256'], 64).toLowerCase();
+    const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const body = request.rawBody;
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) { response.status(400).json({ error: 'Alquiler inválido.' }); return; }
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const rentalRef = db.doc(`rentals/${rentalId}`);
+    const [roleSnap, rentalSnap] = await Promise.all([roleRef.get(), rentalRef.get()]);
+    const role = roleSnap.data();
+    const rental = rentalSnap.data();
+    if (!roleSnap.exists || role?.active !== true || !['admin', 'manager'].includes(String(role.role))
+        || !rentalSnap.exists || !rental?.reservationCode || !rental.store
+        || (role.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) {
+        response.status(403).json({ error: 'No tienes acceso a este alquiler.' }); return;
+    }
+    if (!await validatePrivateDocumentImage(body, contentType, hash)) {
+        response.status(400).json({ error: 'Imagen inválida.' }); return;
+    }
+    const group = String(rental.reservationCode);
+    const documentRef = db.collection('rentalPrivateDocuments').doc(digest(`${group}:${hash}`));
+    const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
+    const path = `rental-private-documents/${randomUUID()}.${extension}`;
+    const file = getStorage().bucket().file(path);
+    try {
+        await file.save(body, { resumable: false, metadata: { contentType, cacheControl: 'private, no-store' } });
+        const duplicate = await db.runTransaction(async tx => {
+            const [latestRole, latestRental, existing] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(documentRef)]);
+            const actor = latestRole.data();
+            const current = latestRental.data();
+            if (actor?.active !== true || !['admin', 'manager'].includes(String(actor.role)) || !current
+                || current.reservationCode !== group || current.store !== rental.store
+                || (actor.role === 'manager' && actor.store !== 'all' && actor.store !== current.store)) {
+                throw new HttpsError('permission-denied', 'No tienes acceso a este alquiler.');
+            }
+            if (existing.exists) {
+                if (existing.get('rentalId') === rentalId && current.rentalPrivateDocumentId === documentRef.id) return true;
+                throw new HttpsError('already-exists', 'Esta imagen ya fue registrada en el grupo.');
+            }
+            if (current.documentCustodyType && current.documentCustodyType !== 'pending') {
+                throw new HttpsError('failed-precondition', 'Esta bicicleta ya tiene una custodia registrada.');
+            }
+            const at = Timestamp.now();
+            tx.create(documentRef, { reservationCode: group, rentalId, store: current.store, type: 'digital', status: 'held', storagePath: path, sha256: hash, registeredBy: uid, registeredAt: at, history: [] });
+            tx.update(rentalRef, { documentCustodyType: 'digital', documentCustodyStatus: 'verified', rentalPrivateDocumentId: documentRef.id,
+                documentCustodyHistory: FieldValue.arrayUnion({ action: 'digital_document_uploaded', actorUid: uid, at: at.toDate().toISOString(), store: current.store }), updatedAt: at.toDate().toISOString(), lastUpdatedBy: uid });
+            tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: documentRef.id, rentalId, reservationCode: group, store: current.store, actorUid: uid, action: 'uploaded', at });
+            return false;
+        });
+        if (duplicate) await file.delete({ ignoreNotFound: true });
+        response.status(duplicate ? 200 : 201).json({ ok: true, documentId: documentRef.id, duplicate });
+    } catch (error) {
+        await file.delete({ ignoreNotFound: true }).catch(() => undefined);
+        const status = error instanceof HttpsError && ['already-exists', 'failed-precondition'].includes(error.code) ? 409 : error instanceof HttpsError && error.code === 'permission-denied' ? 403 : 500;
+        logger.error('Rental custody upload failed', { uid, rentalId, code: error instanceof HttpsError ? error.code : 'internal' });
+        response.status(status).json({ error: status === 409 ? 'Esta imagen ya fue registrada en el grupo.' : status === 403 ? 'No tienes acceso a este alquiler.' : 'No se pudo guardar el documento.' });
+    }
+});
+
+/** Short-lived access is issued only after checking the current role and branch. */
+export const getRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) throw new HttpsError('invalid-argument', 'Alquiler inválido.');
+    const roleRef = db.doc(`adminUsers/${uid}`);
+    const rentalRef = db.doc(`rentals/${rentalId}`);
+    const result = await db.runTransaction(async tx => {
+        const [roleSnap, rentalSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef)]);
+        const role = roleSnap.data();
+        requireRentalAdmin(role);
+        const rental = rentalSnap.data();
+        if (!rental || !rental.rentalPrivateDocumentId || !rental.store || (role?.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) {
+            throw new HttpsError('permission-denied', 'Documento no disponible.');
+        }
+        const documentRef = db.doc(`rentalPrivateDocuments/${rental.rentalPrivateDocumentId}`);
+        const doc = await tx.get(documentRef);
+        const data = doc.data();
+        if (!data || !['held', 'closed'].includes(data.status) || data.rentalId !== rentalId || data.reservationCode !== rental.reservationCode || data.store !== rental.store
+            || typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) {
+            throw new HttpsError('permission-denied', 'Documento no disponible.');
+        }
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: doc.id, rentalId, reservationCode: rental.reservationCode,
+            store: rental.store, actorUid: uid, action: 'access_requested', at: Timestamp.now() });
+        return { path: data.storagePath as string };
+    });
+    const file = getStorage().bucket().file(result.path);
+    try {
+        if (process.env.FUNCTIONS_EMULATOR === 'true' && process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Emulator cannot sign');
+        const [url] = await file.getSignedUrl({ action: 'read', expires: Date.now() + 60_000, version: 'v4' });
+        return { url, expiresInSeconds: 60 };
+    } catch {
+        const [metadata] = await file.getMetadata();
+        if (Number(metadata.size) > 2 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(String(metadata.contentType))) {
+            throw new HttpsError('failed-precondition', 'No se puede visualizar el archivo sin acceso de firma configurado.');
+        }
+        const [bytes] = await file.download();
+        return { url: `data:${metadata.contentType};base64,${bytes.toString('base64')}`, expiresInSeconds: 60 };
+    }
+});
+
+/** Close one digital custody record without changing other units or deleting evidence. */
+export const closeRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) throw new HttpsError('invalid-argument', 'Alquiler inválido.');
+    return db.runTransaction(async tx => {
+        const [roleSnap, rentalSnap] = await Promise.all([tx.get(db.doc(`adminUsers/${uid}`)), tx.get(db.doc(`rentals/${rentalId}`))]);
+        const role = roleSnap.data(); requireRentalAdmin(role);
+        const rental = rentalSnap.data();
+        if (!rental?.rentalPrivateDocumentId || !rental.store || (role?.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        const docRef = db.doc(`rentalPrivateDocuments/${rental.rentalPrivateDocumentId}`);
+        const docSnap = await tx.get(docRef);
+        if (!docSnap.exists || docSnap.get('rentalId') !== rentalId || docSnap.get('store') !== rental.store || docSnap.get('reservationCode') !== rental.reservationCode) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        if (docSnap.get('status') === 'closed') return { duplicate: true };
+        if (docSnap.get('status') !== 'held') throw new HttpsError('failed-precondition', 'Esta custodia ya no se puede cerrar.');
+        const now = Timestamp.now();
+        const event = { action: 'digital_custody_closed', actorUid: uid, at: now.toDate().toISOString(), store: rental.store };
+        tx.update(docRef, { status: 'closed', closedAt: now, history: FieldValue.arrayUnion(event) });
+        tx.update(rentalSnap.ref, { documentCustodyStatus: 'returned', documentCustodyHistory: FieldValue.arrayUnion(event), updatedAt: event.at, lastUpdatedBy: uid });
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: docRef.id, rentalId, reservationCode: rental.reservationCode, store: rental.store, actorUid: uid, action: 'closed', at: now });
+        return { duplicate: false };
+    });
+});
+
+/** BRIZ retains closed identity images for at least 30 days by default. */
+export const deleteRentalCustodyDocument = onCall(callable(), async request => {
+    const { uid } = requireAuth(request);
+    const rentalId = cleanString(request.data?.rentalId, 150);
+    const reason = cleanString(request.data?.reason, 200);
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || reason.length < 8 || /\d{5,}/.test(reason) || request.data?.confirmed !== true) {
+        throw new HttpsError('invalid-argument', 'Confirma la eliminación e indica un motivo sin números de identidad.');
+    }
+    const result = await db.runTransaction(async tx => {
+        const [role, rental, policy] = await Promise.all([tx.get(db.doc(`adminUsers/${uid}`)), tx.get(db.doc(`rentals/${rentalId}`)), tx.get(db.doc('settings/rental_document_retention'))]);
+        if (role.get('active') !== true || role.get('role') !== 'admin') throw new HttpsError('permission-denied', 'Solo administración puede eliminar documentos.');
+        const row = rental.data();
+        if (!row?.rentalPrivateDocumentId) throw new HttpsError('not-found', 'No existe un documento privado para este alquiler.');
+        const ref = db.doc(`rentalPrivateDocuments/${row.rentalPrivateDocumentId}`);
+        const document = await tx.get(ref);
+        const data = document.data();
+        if (!data || data.rentalId !== rentalId || data.reservationCode !== row.reservationCode || data.store !== row.store) throw new HttpsError('permission-denied', 'Documento no disponible.');
+        if (data.status === 'deleted') return { duplicate: true, path: '', documentId: ref.id };
+        const days = policy.exists ? policy.get('retentionDays') : 30;
+        if (!Number.isInteger(days) || days < 30 || days > 3650) throw new HttpsError('failed-precondition', 'La política debe conservar los documentos entre 30 y 3650 días.');
+        const closedAt = data.closedAt instanceof Timestamp ? data.closedAt.toMillis() : 0;
+        if (!closedAt || Date.now() < closedAt + days * 86_400_000 || !['closed', 'deleting'].includes(data.status)) throw new HttpsError('failed-precondition', 'El documento aún debe conservarse o su custodia sigue abierta.');
+        if (typeof data.storagePath !== 'string' || !/^rental-private-documents\/[0-9a-f-]+\.(jpg|png|webp)$/.test(data.storagePath)) throw new HttpsError('failed-precondition', 'Ruta privada inválida.');
+        if (data.status === 'closed') {
+            const at = Timestamp.now();
+            tx.update(ref, { status: 'deleting' });
+            tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: ref.id, rentalId, reservationCode: row.reservationCode, store: row.store, actorUid: uid, action: 'deletion_requested', reason, at });
+        }
+        return { duplicate: false, path: data.storagePath as string, documentId: ref.id };
+    });
+    if (result.duplicate) return { duplicate: true };
+    await getStorage().bucket().file(result.path).delete({ ignoreNotFound: true });
+    await db.runTransaction(async tx => {
+        const ref = db.doc(`rentalPrivateDocuments/${result.documentId}`);
+        const current = await tx.get(ref);
+        if (current.get('status') === 'deleted') return;
+        if (current.get('status') !== 'deleting' || current.get('storagePath') !== result.path) throw new HttpsError('failed-precondition', 'La custodia cambió durante la eliminación.');
+        const at = Timestamp.now();
+        tx.update(ref, { status: 'deleted', storagePath: FieldValue.delete(), deletedAt: at, deletedBy: uid });
+        tx.update(db.doc(`rentals/${rentalId}`), { rentalPrivateDocumentDeleted: true });
+        tx.create(db.collection('rentalPrivateDocumentAudits').doc(), { documentId: ref.id, rentalId, reservationCode: current.get('reservationCode'), store: current.get('store'), actorUid: uid, action: 'deleted', at });
+    });
+    return { duplicate: false };
+});
+
 export const createRentalGroup = onCall(callable(), async (request) => {
     const { uid, email } = requireAuth(request, true);
     if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Solicitud inválida.');
@@ -1087,6 +1260,11 @@ export const createRentalGroup = onCall(callable(), async (request) => {
     const manualDocumentCustodyType = requestedCustodyType === 'physical' || requestedCustodyType === 'digital' || requestedCustodyType === 'pending'
         ? requestedCustodyType : 'pending';
     const manualDocumentCustodyNote = adminManual ? cleanString(request.data.adminDocumentCustodyNote, 240) : '';
+    const unitCustody = immediateManualEntry && request.data.adminUnitCustody !== undefined
+        ? parseUnitCustody(request.data.adminUnitCustody) : null;
+    if (unitCustody?.some(doc => doc.type === 'digital') && requestedCustodyType !== 'digital') {
+        throw new HttpsError('invalid-argument', 'Vincula la identificación privada del cliente antes de indicar custodia digital.');
+    }
     if (adminManual && !manualInput && !manualCustomerPending) throw new HttpsError('invalid-argument', 'Selecciona un cliente o registra el alquiler como cliente pendiente.');
     if (adminManual && manualInput && manualCustomerPending) throw new HttpsError('invalid-argument', 'La solicitud no puede asociar un cliente y quedar pendiente a la vez.');
     const newManualCustomer = Boolean(manualInput && !cleanString(manualInput.id, 120));
@@ -1123,6 +1301,7 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         adminManual,
         manualCustomerPending,
         manualImmediateWalkIn,
+        ...(unitCustody ? { unitCustody } : {}),
         manualQuickPhone,
         manualQuickName,
         manualDocumentCustodyType,
@@ -1363,7 +1542,12 @@ export const createRentalGroup = onCall(callable(), async (request) => {
         const discountRate = ['BRIZ10', 'DESCUENTO'].includes(input.discountCode || '') ? 0.1 : 0;
         if (input.discountCode && !discountRate) throw new HttpsError('invalid-argument', 'El código de descuento no es válido.');
         const total = Number((subtotal * (1 - discountRate)).toFixed(2));
-        if (discountRate) rentalLines.forEach((line) => { line.total = Number((Number(line.total) * 0.9).toFixed(2)); });
+        if (discountRate && immediateManualEntry) {
+            const discounted = distributeGroupedDiscount(rentalLines.map(line => ({ ...line, total: Number(line.total) })), total);
+            rentalLines.splice(0, rentalLines.length, ...discounted);
+        } else if (discountRate) {
+            rentalLines.forEach(line => { line.total = Number((Number(line.total) * 0.9).toFixed(2)); });
+        }
 
         const requestedByKey = mergeDemandsByResource(aggregateDemands(requestedDemands));
         // Touch one lock document per physical inventory resource. Concurrent
@@ -1431,7 +1615,23 @@ export const createRentalGroup = onCall(callable(), async (request) => {
             } : {}),
         };
         const availabilityGroupId = digest(`${uid}:${input.idempotencyKey}`);
-        const groupDocs = rentalLines.map((line, index) => {
+        const storedLines = immediateManualEntry ? rentalLines.flatMap(line => {
+            const product = inventoryById.get(String(line.productId));
+            if (line.productType !== 'combo' && product?.itemType !== 'bike') return [line];
+            const quantity = Number(line.quantity);
+            const snapshot = line.comboDemandSnapshot as Parameters<typeof resizeComboDemand>[0] | undefined;
+            const units = splitBikeRentalLine({ ...line, quantity, total: Number(line.total) });
+            if (!snapshot || quantity === 1) return units;
+            const unitDemand = resizeComboDemand(snapshot, quantity, 1);
+            return units.map(unit => ({ ...unit, comboDemandSnapshot: { ...snapshot, units: unitDemand } }));
+        }) : rentalLines;
+        const isBikeLine = (line: Record<string, unknown>) => line.productType === 'combo'
+            || inventoryById.get(String(line.productId))?.itemType === 'bike';
+        if (unitCustody && unitCustody.length !== storedLines.filter(isBikeLine).length) {
+            throw new HttpsError('invalid-argument', 'La custodia debe corresponder a cada bicicleta del grupo.');
+        }
+        let custodyIndex = 0;
+        const groupDocs = storedLines.map((line, index) => {
             const id = `${reservationCode}_${String(index + 1).padStart(2, '0')}`;
             const product = line.productType === 'combo' ? comboById.get(String(line.productId)) : inventoryById.get(String(line.productId));
             const notes = [line.notes, input.transport?.address ? `Dirección: ${input.transport.address}` : '', manualNotes ? `[Manual] ${manualNotes}` : '', discountRate ? 'Descuento aplicado: 10%' : ''].filter(Boolean).join(' ');
@@ -1440,7 +1640,9 @@ export const createRentalGroup = onCall(callable(), async (request) => {
                 reservationCode,
                 availabilityGroupId,
                 ...customerFields,
+                ...(unitCustody ? custodyFields(isBikeLine(line) ? unitCustody[custodyIndex++] : { type: 'pending', note: '' }) : {}),
                 ...line,
+                ...(immediateManualEntry ? { groupUnitNumber: index + 1 } : {}),
                 productName: String(line.productName || ''),
                 productNameSnapshot: String(line.productNameSnapshot || ''),
                 ...(product?.store ? { store: product.store } : transactionRole?.role === 'manager' && transactionRole.store !== 'all' ? { store: transactionRole.store } : {}),
@@ -1857,6 +2059,35 @@ type FreeTimeStartInput = {
     documentCustodyNote?: string;
 };
 
+type UnitCustody = { type: 'physical' | 'digital' | 'pending' | 'exception'; note: string };
+
+function parseUnitCustody(value: unknown): UnitCustody[] {
+    if (!Array.isArray(value) || !value.length || value.length > 100) {
+        throw new HttpsError('invalid-argument', 'Registra una referencia de custodia por bicicleta.');
+    }
+    const custody = value.map(entry => {
+        if (!exactObject(entry) || !['physical', 'digital', 'pending', 'exception'].includes(String(entry.type))
+            || typeof entry.note !== 'string' || entry.note.length > 100 || /\d{5,}/.test(entry.note)
+            || (entry.type === 'exception' && !entry.note.trim())) {
+            throw new HttpsError('invalid-argument', 'Indica una referencia breve sin números de documento y explica cada excepción.');
+        }
+        return { type: entry.type as UnitCustody['type'], note: entry.note.trim() };
+    });
+    if (custody.filter(document => document.type === 'digital').length > 1) {
+        throw new HttpsError('failed-precondition', 'La ficha permite verificar una sola identificación digital. Registra las demás custodias por separado.');
+    }
+    return custody;
+}
+
+function custodyFields(doc: UnitCustody) {
+    return {
+        documentCustodyType: doc.type,
+        documentCustodyStatus: doc.type === 'physical' ? 'held' : doc.type === 'digital' ? 'verified'
+            : doc.type === 'exception' ? 'exception' : 'pending',
+        documentCustodyNote: doc.note,
+    };
+}
+
 function validateFreeTimeStart(data: unknown): FreeTimeStartInput {
     const allowed = new Set(['idempotencyKey', 'itemId', 'store', 'wheelSize', 'customerId', 'quickPhone', 'customerName', 'documentCustodyType', 'documentCustodyNote']);
     if (!exactObject(data) || Object.keys(data).some((key) => !allowed.has(key))) throw new HttpsError('invalid-argument', 'Los datos de inicio no son válidos.');
@@ -1931,36 +2162,43 @@ function freeTimeRentalView(snapshot: QueryDocumentSnapshot<DocumentData>): Reco
 export const startFreeTimeRental = onCall(callable(), async (request) => {
     requireFreeTimeRuntime();
     const { uid } = requireAuth(request);
-    const input = validateFreeTimeStart(request.data);
+    if (!exactObject(request.data)) throw new HttpsError('invalid-argument', 'Inicio de Tiempo Libre inválido.');
+    const { bikes, unitCustody: rawCustody, ...raw } = request.data;
+    const custody = rawCustody === undefined ? null : parseUnitCustody(rawCustody);
+    if (bikes !== undefined && !Array.isArray(bikes)) throw new HttpsError('invalid-argument', 'Selecciona bicicletas válidas.');
+    const requested: unknown[] = Array.isArray(bikes) ? bikes : [raw];
+    if (!requested.length || requested.length > 20) throw new HttpsError('invalid-argument', 'Selecciona entre una y veinte bicicletas.');
+    const inputs = requested.map(bike => {
+        if (!exactObject(bike)) throw new HttpsError('invalid-argument', 'Bicicleta inválida.');
+        return validateFreeTimeStart({ ...raw, itemId: bike.itemId, wheelSize: bike.wheelSize });
+    });
+    const input = inputs[0];
+    if (custody && (custody.length !== inputs.length || (custody.some(doc => doc.type === 'digital') && input.documentCustodyType !== 'digital'))) {
+        throw new HttpsError('invalid-argument', 'La custodia debe corresponder a las bicicletas y a la identificación privada del cliente.');
+    }
+    const demands = aggregateDemands(inputs.map(bike => ({ itemId: bike.itemId, wheelSize: bike.wheelSize, quantity: 1 })));
     const roleRef = db.doc(`adminUsers/${uid}`);
-    const itemRef = db.doc(`inventory/${input.itemId}`);
     const customerRef = input.customerId ? db.doc(`customers/${input.customerId}`) : null;
     const requestRef = db.doc(`_freeTimeRequests/${digest(`${uid}:${input.idempotencyKey}`)}`);
-    const rentalRef = db.collection('rentals').doc();
-    const auditRef = db.doc(`freeTimeEvents/start_${rentalRef.id}`);
-    const lockRef = db.doc(`_availabilityLocks/${resourceKey({ itemId: input.itemId, wheelSize: input.wheelSize, quantity: 1 })}`);
-    const requestFingerprint = digest(JSON.stringify({ itemId: input.itemId, store: input.store, wheelSize: input.wheelSize || '', customerId: input.customerId || '', quickPhone: input.quickPhone || '', customerName: input.customerName || '', documentCustodyType: input.documentCustodyType, documentCustodyNote: input.documentCustodyNote || '' }));
+    const rentalRefs = inputs.map(() => db.collection('rentals').doc());
+    const lockRefs = demands.map(demand => db.doc('_availabilityLocks/' + resourceKey(demand)));
+    const requestFingerprint = digest(JSON.stringify(custody ? { inputs, custody } : inputs));
 
     return db.runTransaction(async (tx) => {
-        const [roleSnap, itemSnap, requestSnap, rentalsSnap, inventorySnap, combosSnap, lockSnap, customerSnap] = await Promise.all([
-            tx.get(roleRef), tx.get(itemRef), tx.get(requestRef),
+        const [roleSnap, requestSnap, rentalsSnap, inventorySnap, combosSnap, lockSnaps, customerSnap] = await Promise.all([
+            tx.get(roleRef), tx.get(requestRef),
             tx.get(db.collection('rentals').where('status', 'in', ACTIVE_STATUSES)),
-            tx.get(db.collection('inventory')), tx.get(db.collection('combos')), tx.get(lockRef),
+            tx.get(db.collection('inventory')), tx.get(db.collection('combos')), tx.getAll(...lockRefs),
             customerRef ? tx.get(customerRef) : Promise.resolve(null),
         ]);
         const role = roleSnap.data();
         requireRentalAdmin(role);
         if (role?.role === 'manager' && role.store !== 'all' && role.store !== input.store) throw new HttpsError('permission-denied', 'No tienes acceso a esa sucursal.');
         if (requestSnap.exists) {
-            if (requestSnap.get('requestFingerprint') !== requestFingerprint) throw new HttpsError('already-exists', 'La clave de inicio ya se utilizó con otra bicicleta o cliente.');
-            return { sessionId: String(requestSnap.get('sessionId')), reservationCode: String(requestSnap.get('reservationCode')), duplicate: true };
+            if (requestSnap.get('requestFingerprint') !== requestFingerprint && !(!custody && inputs.length === 1 &&
+                requestSnap.get('requestFingerprint') === digest(JSON.stringify({ itemId: input.itemId, store: input.store, wheelSize: input.wheelSize || '', customerId: input.customerId || '', quickPhone: input.quickPhone || '', customerName: input.customerName || '', documentCustodyType: input.documentCustodyType, documentCustodyNote: input.documentCustodyNote || '' })))) throw new HttpsError('already-exists', 'La clave de inicio ya se utilizó con otra bicicleta o cliente.');
+            return { sessionId: String(requestSnap.get('sessionId')), reservationCode: String(requestSnap.get('reservationCode')), sessionIds: requestSnap.get('sessionIds') || [String(requestSnap.get('sessionId'))], duplicate: true };
         }
-        if (!itemSnap.exists) throw new HttpsError('not-found', 'No se encontró la bicicleta seleccionada.');
-        const item = { id: itemSnap.id, ...itemSnap.data() } as CatalogItem;
-        if (item.active !== true || item.itemType !== 'bike' || item.availableForRental !== true) throw new HttpsError('failed-precondition', 'La bicicleta no está habilitada para alquiler.');
-        if (item.store && item.store !== 'all' && item.store !== input.store) throw new HttpsError('permission-denied', 'La bicicleta pertenece a otra sucursal.');
-        if (item.hasWheelSizes && (!input.wheelSize || !item.wheelSizes?.some((wheel) => wheel.size === input.wheelSize))) throw new HttpsError('invalid-argument', 'Selecciona un aro disponible para esta bicicleta.');
-        if (!item.hasWheelSizes && input.wheelSize) throw new HttpsError('invalid-argument', 'Esta bicicleta no utiliza stock separado por aro.');
         if (customerRef && (!customerSnap?.exists || !customerSnap.data())) throw new HttpsError('not-found', 'No se encontró el cliente seleccionado.');
         const customer = customerSnap?.data() || {};
         if (customerRef && role?.role === 'manager' && role.store !== 'all' && customer.store !== role.store) throw new HttpsError('permission-denied', 'El cliente pertenece a otra sucursal.');
@@ -1969,72 +2207,84 @@ export const startFreeTimeRental = onCall(callable(), async (request) => {
             throw new HttpsError('failed-precondition', 'Para registrar identificación digital, primero carga el archivo en el espacio privado del cliente.');
         }
 
-        const currentStock = stockFor(item, input.wheelSize);
-        if (currentStock < 1) throw new HttpsError('failed-precondition', 'No hay una bicicleta disponible en esa sucursal y aro.');
-        const inventory = inventorySnap.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() } as CatalogItem));
-        const combos = combosSnap.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() } as Combo));
+        const inventory = inventorySnap.docs.map(snapshot => ({ id: snapshot.id, ...snapshot.data() } as CatalogItem));
+        const combos = combosSnap.docs.map(snapshot => ({ id: snapshot.id, ...snapshot.data() } as Combo));
         const now = Timestamp.now();
         const nowMs = now.toMillis();
-        // Pending or unmaterialized reservations are kept safe even though this session has no end time.
-        const pendingDemand = rentalsSnap.docs.reduce((sum, snapshot) => {
-            const data = snapshot.data();
-            if (!isFreeTimeRequestPending(data, nowMs)) return sum;
+        const stockChanges = new Map<string, CatalogItem>();
+        const pending = rentalsSnap.docs.flatMap(snapshot => {
             const rental = normalizeLegacyRental(snapshot);
-            if (!rental) return sum;
-            return sum + rentalDemands(rental, inventory, combos)
-                .filter((demand) => demand.itemId === input.itemId && (demand.wheelSize || '') === (input.wheelSize || ''))
-                .reduce((quantity, demand) => quantity + demand.quantity, 0);
-        }, 0);
-        if (currentStock - 1 < pendingDemand) throw new HttpsError('failed-precondition', 'No se puede iniciar: una reserva existente necesita esta bicicleta y no es posible garantizar su disponibilidad futura.');
-
-        const nextItem = alterStock(item, input.wheelSize, -1);
+            return rental && isFreeTimeRequestPending(snapshot.data(), nowMs) ? rentalDemands(rental, inventory, combos) : [];
+        });
+        for (const input of demands) {
+            const item = stockChanges.get(input.itemId) || inventory.find(candidate => candidate.id === input.itemId);
+            if (!item) throw new HttpsError('not-found', 'No se encontró la bicicleta seleccionada.');
+            if (item.active !== true || item.itemType !== 'bike' || item.availableForRental !== true) throw new HttpsError('failed-precondition', 'La bicicleta no está habilitada para alquiler.');
+            if (item.store && item.store !== 'all' && item.store !== inputs[0].store) throw new HttpsError('permission-denied', 'La bicicleta pertenece a otra sucursal.');
+            if (item.hasWheelSizes && (!input.wheelSize || !item.wheelSizes?.some((wheel) => wheel.size === input.wheelSize))) throw new HttpsError('invalid-argument', 'Selecciona un aro disponible para esta bicicleta.');
+            if (!item.hasWheelSizes && input.wheelSize) throw new HttpsError('invalid-argument', 'Esta bicicleta no utiliza stock separado por aro.');
+            const pendingQuantity = pending.filter(part => resourceKey(part) === resourceKey(input)).reduce((sum, part) => sum + part.quantity, 0);
+            if (stockFor(item, input.wheelSize) - input.quantity < pendingQuantity) {
+                throw new HttpsError('failed-precondition', 'No hay stock suficiente para iniciar el grupo sin afectar una reserva existente.');
+            }
+            stockChanges.set(item.id, alterStock(item, input.wheelSize, -input.quantity));
+        }
         const year = new Intl.DateTimeFormat('en', { timeZone: 'America/La_Paz', year: 'numeric' }).format(now.toDate());
         const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(now.toDate());
         const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now.toDate());
         const startedAt = now.toDate().toISOString();
-        const reservationCode = `TL-${year}-${rentalRef.id.slice(0, 10).toUpperCase()}`;
-        const availabilityGroupId = rentalRef.id;
-        const demand = { itemId: input.itemId, wheelSize: input.wheelSize, quantity: 1 };
-        const slotRef = db.doc(`rentals_busy_slots/${availabilityGroupId}_${resourceKey(demand)}`);
-        const actorLabel = cleanString(role?.name, 120) || uid;
-        const configuredHourlyRate = Number(item.pricePerHour);
-        const hourlyRateSnapshot = Number.isFinite(configuredHourlyRate) && configuredHourlyRate > 0 ? configuredHourlyRate : undefined;
-        const rental: DocumentData = {
-            reservationCode, availabilityGroupId, freeTimeMode: true, freeTimeState: 'active',
-            productType: 'single', productId: input.itemId, productName: item.name, productNameSnapshot: item.name,
-            quantity: 1, selectedWheelSize: input.wheelSize || '', date: localDate, pickupTime: localTime,
-            duration: 'Tiempo Libre', startTimestamp: nowMs, endTimestamp: Number.MAX_SAFE_INTEGER,
-            freeTimeStartedAt: startedAt, freeTimeStartedBy: uid, freeTimeStartedByLabel: actorLabel,
-            customerId: input.customerId || '', customerName: input.customerId ? cleanString(customer.name, 120) : 'Cliente pendiente',
-            customerPhone: input.customerId ? cleanString(customer.phone, 40) : input.quickPhone || '', customerCI: input.customerId ? cleanString(customer.ci, 40) : '',
-            ...(input.customerName && !input.customerId ? { customerNamePending: input.customerName } : {}),
-            customerPending: !input.customerId, status: 'delivered', deliveredAt: startedAt, stockDeducted: true,
-            documentCustodyType: input.documentCustodyType,
-            documentCustodyStatus: input.documentCustodyType === 'physical' ? 'held' : input.documentCustodyType === 'digital' ? 'verified' : 'pending',
-            ...(input.documentCustodyNote ? { documentCustodyNote: input.documentCustodyNote } : {}),
-            freeTimePricing: {
-                status: hourlyRateSnapshot ? 'awaiting_return' : 'rate_unavailable', currency: 'BOB',
-                ...(hourlyRateSnapshot ? { hourlyRateSnapshot } : {}),
-                tariffSnapshot: {
-                    firstHour: item.price1Hour ?? null,
-                    halfDay: item.price4Hours ?? null,
-                    additionalHour: item.priceFrom5thHour ?? null,
-                    fullDay: item.price8Hours ?? null,
+        const reservationCode = `TL-${year}-${rentalRefs[0].id.slice(0, 10).toUpperCase()}`;
+        for (const [id, nextItem] of stockChanges) {
+            tx.update(db.doc('inventory/' + id), nextItem.hasWheelSizes ? { wheelSizes: nextItem.wheelSizes } : { stock: nextItem.stock });
+        }
+        for (const [index, input] of inputs.entries()) {
+            const rentalRef = rentalRefs[index];
+            const item = stockChanges.get(input.itemId)!;
+            const auditRef = db.doc('freeTimeEvents/start_' + rentalRef.id);
+            const availabilityGroupId = rentalRef.id;
+            const demand = { itemId: input.itemId, wheelSize: input.wheelSize, quantity: 1 };
+            const slotRef = db.doc(`rentals_busy_slots/${availabilityGroupId}_${resourceKey(demand)}`);
+            const actorLabel = cleanString(role?.name, 120) || uid;
+            const configuredHourlyRate = Number(item.pricePerHour);
+            const hourlyRateSnapshot = Number.isFinite(configuredHourlyRate) && configuredHourlyRate > 0 ? configuredHourlyRate : undefined;
+            const rental: DocumentData = {
+                reservationCode, availabilityGroupId, groupUnitNumber: index + 1, freeTimeGroupId: rentalRefs[0].id, freeTimeMode: true, freeTimeState: 'active',
+                productType: 'single', productId: input.itemId, productName: item.name, productNameSnapshot: item.name,
+                quantity: 1, selectedWheelSize: input.wheelSize || '', date: localDate, pickupTime: localTime,
+                duration: 'Tiempo Libre', startTimestamp: nowMs, endTimestamp: Number.MAX_SAFE_INTEGER,
+                freeTimeStartedAt: startedAt, freeTimeStartedBy: uid, freeTimeStartedByLabel: actorLabel,
+                customerId: input.customerId || '', customerName: input.customerId ? cleanString(customer.name, 120) : 'Cliente pendiente',
+                customerPhone: input.customerId ? cleanString(customer.phone, 40) : input.quickPhone || '', customerCI: input.customerId ? cleanString(customer.ci, 40) : '',
+                ...(input.customerName && !input.customerId ? { customerNamePending: input.customerName } : {}),
+                customerPending: !input.customerId, status: 'delivered', deliveredAt: startedAt, stockDeducted: true,
+                documentCustodyType: input.documentCustodyType,
+                documentCustodyStatus: input.documentCustodyType === 'physical' ? 'held' : input.documentCustodyType === 'digital' ? 'verified' : 'pending',
+                ...(input.documentCustodyNote ? { documentCustodyNote: input.documentCustodyNote } : {}),
+                ...(custody ? custodyFields(custody[index]) : {}),
+                freeTimePricing: {
+                    status: hourlyRateSnapshot ? 'awaiting_return' : 'rate_unavailable', currency: 'BOB',
+                    ...(hourlyRateSnapshot ? { hourlyRateSnapshot } : {}),
+                    tariffSnapshot: {
+                        firstHour: item.price1Hour ?? null,
+                        halfDay: item.price4Hours ?? null,
+                        additionalHour: item.priceFrom5thHour ?? null,
+                        fullDay: item.price8Hours ?? null,
+                    },
+                    minimumSnapshot: freeTimeMinimum(item.category),
                 },
-                minimumSnapshot: freeTimeMinimum(item.category),
-            },
-            store: input.store, total: 0, amountPaid: 0, paymentStatus: 'unpaid', paymentMethod: 'Sin especificar',
-            notes: 'Tiempo Libre — sesión operativa sin liquidación monetaria en esta fase.',
-            createdAt: startedAt, createdDate: startedAt, updatedAt: startedAt, lastUpdatedBy: uid,
-            auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt, documentCustodyType: input.documentCustodyType }],
-        };
-        tx.update(itemRef, item.hasWheelSizes ? { wheelSizes: nextItem.wheelSizes } : { stock: nextItem.stock });
-        tx.create(rentalRef, rental);
-        tx.create(requestRef, { sessionId: rentalRef.id, reservationCode, requestFingerprint, actorUid: uid, createdAt: now });
-        tx.create(auditRef, { sessionId: rentalRef.id, action: 'start', actorUid: uid, store: input.store, at: now, itemId: input.itemId, wheelSize: input.wheelSize || null });
-        tx.create(slotRef, { availabilityGroupId, resourceKey: resourceKey(demand), itemId: input.itemId, ...(input.wheelSize ? { wheelSize: input.wheelSize } : {}), quantity: 1, startMs: nowMs, endMs: Number.MAX_SAFE_INTEGER, openEnded: true, status: 'delivered' });
-        tx.set(lockRef, { revision: (Number(lockSnap.data()?.revision) || 0) + 1, updatedAt: now });
-        return { sessionId: rentalRef.id, reservationCode, duplicate: false };
+                store: input.store, total: 0, amountPaid: 0, paymentStatus: 'unpaid', paymentMethod: 'Sin especificar',
+                notes: 'Tiempo Libre — sesión operativa sin liquidación monetaria en esta fase.',
+                createdAt: startedAt, createdDate: startedAt, updatedAt: startedAt, lastUpdatedBy: uid,
+                auditLog: [{ action: 'free_time_start', actorUid: uid, actorLabel, store: input.store, at: startedAt, documentCustodyType: custody?.[index]?.type || input.documentCustodyType }],
+            };
+            tx.create(rentalRef, rental);
+            tx.create(auditRef, { sessionId: rentalRef.id, action: 'start', actorUid: uid, store: input.store, at: now, itemId: input.itemId, wheelSize: input.wheelSize || null });
+            tx.create(slotRef, { availabilityGroupId, resourceKey: resourceKey(demand), itemId: input.itemId, ...(input.wheelSize ? { wheelSize: input.wheelSize } : {}), quantity: 1, startMs: nowMs, endMs: Number.MAX_SAFE_INTEGER, openEnded: true, status: 'delivered' });
+        }
+        lockRefs.forEach((ref, index) => tx.set(ref, { revision: (Number(lockSnaps[index].data()?.revision) || 0) + 1, updatedAt: now }));
+        const sessionIds = rentalRefs.map(ref => ref.id);
+        tx.create(requestRef, { sessionId: sessionIds[0], sessionIds, reservationCode, requestFingerprint, actorUid: uid, createdAt: now });
+        return { sessionId: sessionIds[0], sessionIds, reservationCode, duplicate: false };
     });
 });
 
@@ -2189,7 +2439,6 @@ export const finishFreeTimeRental = onCall(callable(), async (request) => {
 
 /** Explicit, audited changes to private identity-document custody after delivery. */
 export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) => {
-    requireFreeTimeRuntime();
     const { uid } = requireAuth(request);
     if (!exactObject(request.data) || Object.keys(request.data).some((key) => !['sessionId', 'status', 'idempotencyKey'].includes(key))) {
         throw new HttpsError('invalid-argument', 'Los datos de custodia no son válidos.');
@@ -2209,7 +2458,7 @@ export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) 
         const [roleSnap, rentalSnap, requestSnap] = await Promise.all([tx.get(roleRef), tx.get(rentalRef), tx.get(requestRef)]);
         const role = roleSnap.data();
         requireRentalAdmin(role);
-        if (!rentalSnap.exists || rentalSnap.get('freeTimeMode') !== true) throw new HttpsError('not-found', 'No se encontró la sesión Tiempo Libre.');
+        if (!rentalSnap.exists) throw new HttpsError('not-found', 'No se encontró el alquiler.');
         const rental = rentalSnap.data()!;
         if (role?.role === 'manager' && role.store !== 'all' && rental.store !== role.store) throw new HttpsError('permission-denied', 'La sesión pertenece a otra sucursal.');
         if (requestSnap.exists) {
@@ -2217,6 +2466,9 @@ export const updateFreeTimeDocumentCustody = onCall(callable(), async (request) 
             return { duplicate: true, status: rental.documentCustodyStatus || 'pending' };
         }
         const currentType = String(rental.documentCustodyType || 'pending');
+        if (status === 'returned' && (currentType !== 'physical' || rental.documentCustodyStatus !== 'held')) {
+            throw new HttpsError('failed-precondition', 'Solo se puede devolver un documento físico recibido y todavía en custodia.');
+        }
         if ((status === 'held' || status === 'returned') && !['physical', 'pending'].includes(currentType)
             || status === 'verified' && !['digital', 'pending'].includes(currentType)
             || status === 'pending' && currentType !== 'pending') {
@@ -2446,7 +2698,7 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
             if (movementSnap.get('requestFingerprint') !== fingerprint) throw new HttpsError('already-exists', 'La clave ya se usó para otro movimiento.');
             return { movementId: movementSnap.id, duplicate: true };
         }
-        const rows = rentalSnaps.filter((snap) => snap.exists).map((snap) => ({ ...snap.data()!, id: snap.id } as DocumentData));
+        let rows = rentalSnaps.filter((snap) => snap.exists).map((snap) => ({ ...snap.data()!, id: snap.id } as DocumentData));
         if (!rows.length || rows.length !== rentalIds.length) throw new HttpsError('not-found', 'No se encontró el grupo completo.');
         if (rows.some((row) => row.freeTimeMode === true)) {
             requireFreeTimeRuntime();
@@ -2461,6 +2713,21 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
         const reservationCode = [...codes][0];
         if (role?.role === 'manager' && role.store !== 'all' && rows.some((row) => !row.store || row.store !== role.store)) {
             throw new HttpsError('permission-denied', 'El alquiler pertenece a otra tienda.');
+        }
+        const freeTimeGroupId = rows[0].freeTimeGroupId;
+        let payableRefs = rentalSnaps.map(snap => snap.ref);
+        let groupHasOpenUnits = false;
+        if (rows[0].freeTimeMode === true && freeTimeGroupId) {
+            const sessionGroup = await tx.get(db.collection('rentals').where('reservationCode', '==', reservationCode));
+            if (sessionGroup.docs.some(doc => doc.get('freeTimeGroupId') !== freeTimeGroupId || doc.get('store') !== rows[0].store)) {
+                throw new HttpsError('failed-precondition', 'El grupo de Tiempo Libre requiere revisión.');
+            }
+            groupHasOpenUnits = sessionGroup.docs.some(doc => doc.get('freeTimeState') !== 'closed');
+            const payable = sessionGroup.docs.filter(doc => doc.get('freeTimeState') === 'closed'
+                && ['settled', 'excess_review'].includes(doc.get('freeTimePricing.status')) && Number(doc.get('total')) > 0)
+                .sort((a, b) => (Number(a.get('freeTimeClosedAtMs')) || 0) - (Number(b.get('freeTimeClosedAtMs')) || 0) || a.id.localeCompare(b.id));
+            rows = payable.map(snap => ({ ...snap.data(), id: snap.id }));
+            payableRefs = payable.map(snap => snap.ref);
         }
         const store = String(rows.find((row) => row.store)?.store || 'Cochabamba');
         const movementsQuery = db.collection('rentalPaymentMovements').where('reservationCode', '==', reservationCode);
@@ -2509,7 +2776,9 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
         }
         const now = new Date().toISOString();
         const movement = {
-            reservationCode, rentalIds, store, type, amount, method, actualAt: actualAt.toISOString(),
+            reservationCode, rentalIds: rows[0].freeTimeMode === true && freeTimeGroupId ? rows.map(row => String(row.id)).sort() : rentalIds,
+            ...(rows[0].freeTimeMode === true && freeTimeGroupId ? { allocationScope: 'settled_group' } : {}),
+            store, type, amount, method, actualAt: actualAt.toISOString(),
             recordedAt: now, actorUid: uid, idempotencyKey,
             ...(referenceMovementId ? { referenceMovementId } : {}), ...(reason ? { reason } : {}),
             ...(type === 'receipt' && method !== 'Efectivo' ? { receivedConfirmed: true } : {}),
@@ -2531,22 +2800,28 @@ export const recordRentalPaymentMovement = onCall(callable(), async (request) =>
         const currentPaymentStatus = String(rows.find((row) => row.paymentStatus)?.paymentStatus || 'unpaid');
         const excessPending = rows.some(row => row.freeTimeMode === true && row.freeTimePricing?.status === 'excess_review');
         const paymentStatus = type === 'receipt'
-            ? !excessPending && afterAmounts.receipts + 0.001 >= groupTotal ? 'paid' : currentPaymentStatus
+            ? !groupHasOpenUnits && !excessPending && afterAmounts.receipts + 0.001 >= groupTotal ? 'paid' : currentPaymentStatus
             : currentPaymentStatus;
         legacyToCreate.forEach(({ ref, data }) => tx.create(ref, data));
         tx.create(movementRef, movement);
-        rows.forEach((row, index) => tx.update(rentalSnaps[index].ref, {
+        let unallocated = Math.round(afterAmounts.receipts * 100);
+        rows.forEach((row, index) => {
+            const rowTotal = Math.round((Number(row.total) || 0) * 100);
+            const rowPaid = Math.min(rowTotal, unallocated);
+            unallocated -= rowPaid;
+            tx.update(payableRefs[index], {
             updatedAt: now, lastUpdatedBy: uid, paymentStatus,
             ...(row.freeTimeMode === true ? {
-                amountPaid: Math.round(afterAmounts.receipts * 100) / 100,
+                amountPaid: rowPaid / 100,
                 freeTimePayment: {
                     status: paymentStatus === 'paid' ? 'paid' : afterAmounts.receipts > 0 ? 'partial' : 'unpaid',
-                    confirmedAmount: Math.round(afterAmounts.receipts * 100) / 100,
-                    pendingAmount: Math.max(0, Math.round((groupTotal - afterAmounts.receipts) * 100) / 100),
+                    confirmedAmount: rowPaid / 100,
+                    pendingAmount: (rowTotal - rowPaid) / 100,
                 },
             } : {}),
             ...appendRentalAudit(row, uid, `payment_${type}`, beforeAmounts, afterAmounts, now),
-        }));
+            });
+        });
         return { movementId: movementRef.id, duplicate: false };
     });
     return { ok: true, ...result };
