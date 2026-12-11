@@ -41,6 +41,7 @@ async function upload(user: typeof a.user, rentalId: string, body: Buffer, type 
 }
 assert.equal((await upload(b.user, 'one', png)).status, 403);
 assert.equal((await upload(visitor.user, 'one', png)).status, 403);
+assert.equal((await upload(visitor.user, 'one', png.subarray(0, 8))).status, 403);
 assert.equal((await upload(a.user, 'one', png, 'image/jpeg')).status, 400);
 assert.equal((await upload(a.user, 'one', png.subarray(0, 8))).status, 400);
 const first = await upload(a.user, 'one', png); assert.equal(first.status, 201);

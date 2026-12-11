@@ -1008,10 +1008,6 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!await validatePrivateDocumentImage(body, contentType, suppliedHash)) {
-        response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida de hasta 10 MB con una huella correcta.' }); return;
-    }
-
     const roleRef = db.doc(`adminUsers/${uid}`);
     const customerRef = db.doc(`customers/${customerId}`);
     const [roleSnap, customerSnap] = await Promise.all([roleRef.get(), customerRef.get()]);
@@ -1025,6 +1021,9 @@ export const uploadManualCustomerPrivateFile = onRequest({
     }
     if (role.role === 'manager' && role.store !== 'all' && customer.store !== role.store) {
         response.status(403).json({ error: 'El cliente pertenece a otra sucursal.' }); return;
+    }
+    if (!await validatePrivateDocumentImage(body, contentType, suppliedHash)) {
+        response.status(400).json({ error: 'Usa una imagen JPEG, PNG o WebP válida de hasta 10 MB con una huella correcta.' }); return;
     }
 
     const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
@@ -1078,9 +1077,7 @@ export const uploadRentalCustodyDocument = onRequest({
     const hash = cleanString(request.headers['x-file-sha256'], 64).toLowerCase();
     const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const body = request.rawBody;
-    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId) || !await validatePrivateDocumentImage(body, contentType, hash)) {
-        response.status(400).json({ error: 'Alquiler o imagen inválidos.' }); return;
-    }
+    if (!/^[A-Za-z0-9_-]{1,150}$/.test(rentalId)) { response.status(400).json({ error: 'Alquiler inválido.' }); return; }
     const roleRef = db.doc(`adminUsers/${uid}`);
     const rentalRef = db.doc(`rentals/${rentalId}`);
     const [roleSnap, rentalSnap] = await Promise.all([roleRef.get(), rentalRef.get()]);
@@ -1090,6 +1087,9 @@ export const uploadRentalCustodyDocument = onRequest({
         || !rentalSnap.exists || !rental?.reservationCode || !rental.store
         || (role.role === 'manager' && role.store !== 'all' && role.store !== rental.store)) {
         response.status(403).json({ error: 'No tienes acceso a este alquiler.' }); return;
+    }
+    if (!await validatePrivateDocumentImage(body, contentType, hash)) {
+        response.status(400).json({ error: 'Imagen inválida.' }); return;
     }
     const group = String(rental.reservationCode);
     const documentRef = db.collection('rentalPrivateDocuments').doc(digest(`${group}:${hash}`));
