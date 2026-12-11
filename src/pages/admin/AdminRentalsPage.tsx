@@ -1531,6 +1531,7 @@ export default function AdminRentalsPage() {
                       <div className="space-y-1">
                         <label className="text-[9px] text-white/30 font-bold uppercase tracking-wider">Seleccionar Aro</label>
                         <select
+                          aria-label={'Seleccionar aro de ' + item.name}
                           value={activeSize}
                           onChange={e => setSelectedSizes({ ...selectedSizes, [cardSizeKey]: e.target.value })}
                           className="w-full bg-black/35 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white outline-none focus:border-brand-yellow"
@@ -2842,7 +2843,7 @@ export default function AdminRentalsPage() {
 
       {/* RETURN MODAL (WITH OPTIONAL DAMAGE / MAINTENANCE / LATE FEE / SETTLEMENT) */}
       <Dialog open={!!returnModalGroup} onOpenChange={v => { if (!v && (!returnModalGroup || !busyActionByGroup[returnModalGroup.id])) setReturnModalGroup(null); }}>
-        <DialogContent className="max-w-lg bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6 font-sans">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-lg max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6 font-sans">
           {returnModalGroup && (() => {
             const groupMovements = rentalPaymentMovements.filter(m => m.reservationCode === returnModalGroup.reservationCode);
             const receipts = groupMovements.filter(m => m.type === 'receipt');
@@ -3043,7 +3044,7 @@ export default function AdminRentalsPage() {
 
       {/* Auditable receipt, refund and correction entry. */}
       <Dialog open={!!paymentModalGroup} onOpenChange={open => { if (!open && (!paymentModalGroup || !busyActionByGroup[paymentModalGroup.id])) setPaymentModalGroup(null); }}>
-        <DialogContent className="max-w-md w-[95vw] bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-md max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6">
           {paymentModalGroup && (() => {
             const group = paymentModalGroup;
             const groupMovements = rentalPaymentMovements.filter(m => m.reservationCode === group.reservationCode);
@@ -3085,7 +3086,7 @@ export default function AdminRentalsPage() {
       </Dialog>
 
       <Dialog open={!!freeTimeReceiptGroup} onOpenChange={open => { if (!open) setFreeTimeReceiptGroup(null); }}>
-        <DialogContent className="max-w-md w-[95vw] max-h-[90vh] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-6">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-md max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6">
           {freeTimeReceiptGroup && (() => {
             const group = freeTimeReceiptGroup;
             const methodSummary = paymentMethodsFor(group).summary;
@@ -3126,7 +3127,7 @@ export default function AdminRentalsPage() {
 
       {/* RESERVATION DETAIL MODAL */}
       <Dialog open={!!selected} onOpenChange={v => { if (!v && (!selected || !busyActionByGroup[selected.id])) setSelected(null); }}>
-        <DialogContent className="max-w-4xl w-[95vw] max-h-[90vh] overflow-y-auto bg-brand-charcoal border border-white/10 text-white p-0 rounded-3xl">
+        <DialogContent className="max-w-4xl w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white p-0 rounded-3xl">
           {selected && (
             <>
               <DialogHeader className="p-6 border-b border-white/5 flex flex-row items-center justify-between">

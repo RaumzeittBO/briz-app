@@ -434,7 +434,7 @@ try {
 
   // Headless real-browser smoke against the same Emulator, never Production.
   await seedBike('ft-ui-bike', 1);
-  await seedBike('ft-ui-doc-bike', 3);
+  await seedBike('ft-ui-doc-bike', 0, 'Cochabamba', [{ size: '26', stock: 2 }, { size: '27', stock: 1 }]);
   await seedBike('ft-ui-fixed-doc-bike', 3);
   await adminDb.doc('inventory/ft-ui-bike').update({ price4Hours: 100, priceFrom5thHour: 20, price8Hours: 160 });
   await adminDb.doc('settings/admin_navigation').set({ links: [
@@ -502,10 +502,21 @@ try {
     await page.getByRole('button', { name: /Resumen · 0 producto/ }).click();
     await page.getByRole('checkbox', { name: 'Tiempo Libre — calcular según el tiempo utilizado' }).check();
     await page.getByRole('button', { name: 'Volver al catálogo' }).click();
-    await page.getByTestId('rental-catalog-card-ft-ui-doc-bike').getByRole('button', { name: 'Agregar' }).click();
-    await page.getByRole('button', { name: /Resumen · 1 producto/ }).click();
-    await page.getByLabel('Aumentar cantidad de Fixture ft-ui-doc-bike').click();
-    await page.getByLabel('Aumentar cantidad de Fixture ft-ui-doc-bike').click();
+    const docBikeCard = page.getByTestId('rental-catalog-card-ft-ui-doc-bike');
+    const rimSelect = docBikeCard.getByLabel('Seleccionar aro de Fixture ft-ui-doc-bike');
+    for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
+      await page.setViewportSize({ width, height });
+      await rimSelect.scrollIntoViewIfNeeded();
+      await rimSelect.selectOption('27');
+      await rimSelect.selectOption('26');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, `Rim selection fits ${width}x${height}`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await docBikeCard.getByRole('button', { name: 'Agregar' }).click();
+    await rimSelect.selectOption('27');
+    await docBikeCard.getByRole('button', { name: 'Agregar' }).click();
+    await page.getByRole('button', { name: /Resumen · 2 producto/ }).click();
+    await page.getByLabel('Aumentar cantidad de Fixture ft-ui-doc-bike').first().click();
     await page.getByRole('button', { name: 'Siguiente' }).click();
     await page.getByLabel('Tipo de custodia bicicleta 1').selectOption('physical');
     await page.getByLabel('Tipo de custodia bicicleta 2').selectOption('digital');
@@ -528,6 +539,7 @@ try {
     await page.getByRole('button', { name: 'Registrar después' }).click({ timeout: 60_000 });
     const documentRows = await adminDb.collection('rentals').where('customerPhone', '==', '+59170000719').get();
     assert.equal(documentRows.size, 3);
+    assert.deepEqual(documentRows.docs.map(row => row.get('selectedWheelSize')).sort(), ['26', '26', '27']);
     assert.equal(documentRows.docs.filter(row => row.get('documentCustodyType') === 'physical').length, 1);
     const digitalRows = documentRows.docs.filter(row => row.get('documentCustodyType') === 'digital');
     assert.equal(digitalRows.length, 2);
@@ -722,10 +734,24 @@ try {
     const groupRow = groupDetails.locator('xpath=..').locator('xpath=..');
     for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
       await page.setViewportSize({ width, height });
+      await groupDetails.click();
+      const details = page.getByRole('dialog').filter({ hasText: 'Custodia de identificación' });
+      await details.waitFor();
+      await page.waitForTimeout(150);
+      assert.ok(await details.locator('span.font-mono').count() >= 2, `Individual clocks are visible at ${width}x${height}`);
+      const box = await details.boundingBox();
+      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Group details fit ${width}x${height}`);
+      await page.keyboard.press('Escape');
+    }
+    for (const [width, height] of [[320, 700], [360, 800], [390, 844], [430, 932], [768, 1024], [1280, 900]]) {
+      await page.setViewportSize({ width, height });
       await groupRow.getByRole('button', { name: 'Devolver' }).click();
       const dialog = page.getByRole('dialog');
       assert.equal(await dialog.getByRole('radio').count(), 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
+      await page.waitForTimeout(150);
+      const box = await dialog.boundingBox();
+      assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Return dialog fits ${width}x${height}`);
       if (width !== 1280) await page.keyboard.press('Escape');
     }
     await page.getByRole('dialog').getByRole('radio').nth(1).check();
@@ -742,6 +768,13 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, `Payment fits ${width}x${height}`);
       const box = await groupPaymentDialog.boundingBox();
       assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `Payment dialog is visible at ${width}x${height}: ${JSON.stringify(box)}`);
+      if (width === 320) {
+        await page.setViewportSize({ width: 320, height: 400 });
+        await groupPaymentDialog.getByLabel('Importe (Bs.)').scrollIntoViewIfNeeded();
+        const inputBox = await groupPaymentDialog.getByLabel('Importe (Bs.)').boundingBox();
+        assert.ok(inputBox && inputBox.y >= 0 && inputBox.y + inputBox.height <= 400, 'Payment input stays reachable with a reduced mobile viewport.');
+        await page.setViewportSize({ width, height });
+      }
     }
     await groupPaymentDialog.getByLabel('Importe (Bs.)').fill('10');
     await groupPaymentDialog.getByRole('button', {name: 'Guardar movimiento'}).click();
