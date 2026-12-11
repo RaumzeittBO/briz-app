@@ -1080,7 +1080,7 @@ export default function AdminRentalsPage() {
 
   const addToCart = (product: any, isCombo = false) => {
     if (isFreeTime) {
-      if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre se inicia con una bicicleta individual.'); return; }
+      if (isCombo || product.itemType !== 'bike') { alert('Tiempo Libre admite bicicletas individuales, no combinados ni accesorios.'); return; }
     }
     let size = '';
     if (!isCombo && product.hasWheelSizes && product.wheelSizes) {
@@ -1483,6 +1483,8 @@ export default function AdminRentalsPage() {
               const itemWheelSizes = item.type === 'single' && item.hasWheelSizes ? item.wheelSizes || [] : [];
               const cardSizeKey = item.id;
               const activeSize = selectedSizes[cardSizeKey] || itemWheelSizes.find(wheel => getWizardSlotStock(item.id, wheel.size) > 0)?.size || '';
+              const selectedQuantity = newRentalCart.filter(line => line.product.id === item.id && (line.selectedWheelSize || '') === activeSize)
+                .reduce((count, line) => count + line.quantity, 0);
 
               return (
                 <div key={item.id} data-testid={`rental-catalog-card-${item.id}`} className="bg-black/20 border border-white/5 rounded-2xl p-4 flex flex-col justify-between hover:border-brand-yellow/30 transition-all">
@@ -1579,7 +1581,8 @@ export default function AdminRentalsPage() {
 
                     <Button
                       type="button"
-                      disabled={stock === 0 || (isFreeTime && (isCombo || item.itemType !== 'bike' || newRentalCart.length > 0))}
+                      disabled={stock === 0 || (isFreeTime && (isCombo || item.itemType !== 'bike'
+                        || selectedQuantity >= stock || newRentalCart.reduce((count, line) => count + line.quantity, 0) >= 20))}
                       onClick={() => addToCart(item, isCombo)}
                       className="w-full h-9 bg-brand-yellow hover:bg-brand-yellow-light text-brand-black text-xs font-black uppercase rounded-xl cursor-pointer"
                     >
