@@ -821,7 +821,8 @@ export const StoreProvider = ({ children }: { children: React.ReactNode }) => {
                     const rawStart = Number(slot.startMs);
                     const rawEnd = Number(slot.endMs);
                     const startMs = Number.isFinite(rawStart) && Math.abs(rawStart) <= dateLimit ? rawStart : 0;
-                    const endMs = Number.isFinite(rawEnd) && rawEnd >= startMs ? rawEnd : Number.MAX_SAFE_INTEGER;
+                    const endMs = slot.openEnded === true ? Number.MAX_SAFE_INTEGER
+                        : Number.isFinite(rawEnd) && rawEnd > startMs ? rawEnd : Number.MAX_SAFE_INTEGER;
                     const start = new Date(startMs);
                     const end = new Date(Math.max(-dateLimit, Math.min(dateLimit, endMs)));
                     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(start);
