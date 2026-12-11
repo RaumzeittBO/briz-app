@@ -46,7 +46,7 @@ import { associateManualRentalCustomer, finishFreeTimeRental, listFreeTimeRental
 import { isEligibleRentalAddon } from '@/lib/rentalAddonEligibility';
 import { getAccessoryAddonUnitPrice } from '@/lib/rentalPricing';
 import { getAvailableStockForInterval, getComboAvailabilityDiagnostics, type ComboAvailabilityReport } from '@/lib/rentalAvailability';
-import { formatElapsedHms, summarizeRentalPaymentMethods, type RentalPaymentMovement } from '@/lib/rentalReportMoney';
+import { formatElapsedHms, rentalContractualBalance, summarizeRentalPaymentMethods, type RentalPaymentMovement } from '@/lib/rentalReportMoney';
 
 // Mappers for Spanish Translation
 const statusLabels: Record<string, string> = {
@@ -624,8 +624,7 @@ export default function AdminRentalsPage() {
     setReturnDamageFee(0);
     setReturnPhysicalDocReturned(group.items.length === 1 && group.items.some(item => item.documentCustodyType === 'physical' || !item.documentCustodyType));
 
-    const totalPaid = group.items.reduce((sum, item) => sum + (item.amountPaid || (item.paymentStatus === 'paid' ? item.total : 0)), 0);
-    const pendingBalance = Math.max(0, group.total - totalPaid);
+    const pendingBalance = rentalContractualBalance(group.total, paymentMethodsFor(group).summary);
     if (pendingBalance > 0) {
       setReturnRegisterPayment(true);
       setReturnPaymentAmount(String(pendingBalance));
@@ -2848,12 +2847,9 @@ export default function AdminRentalsPage() {
       <Dialog open={!!returnModalGroup} onOpenChange={v => { if (!v && (!returnModalGroup || !busyActionByGroup[returnModalGroup.id])) setReturnModalGroup(null); }}>
         <DialogContent className="w-[calc(100vw-1rem)] max-w-lg max-h-[calc(100dvh-1rem)] overflow-y-auto bg-brand-charcoal border border-white/10 text-white rounded-3xl p-4 sm:p-6 font-sans">
           {returnModalGroup && (() => {
-            const groupMovements = rentalPaymentMovements.filter(m => m.reservationCode === returnModalGroup.reservationCode);
-            const receipts = groupMovements.filter(m => m.type === 'receipt');
-            const refunds = groupMovements.filter(m => m.type === 'refund');
-            const legacyRows = groupMovements.length === 0 ? returnModalGroup.items.filter(item => item.paymentStatus === 'paid') : [];
-            const totalPaid = receipts.reduce((sum, m) => sum + (Number(m.amount) || 0), 0) + legacyRows.reduce((sum, item) => sum + (Number(item.amountPaid) || Number(item.total) || 0), 0) - refunds.reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
-            const pendingBalance = Math.max(0, returnModalGroup.total - totalPaid);
+            const methodSummary = paymentMethodsFor(returnModalGroup).summary;
+            const totalPaid = methodSummary.grossReceipts;
+            const pendingBalance = rentalContractualBalance(returnModalGroup.total, methodSummary);
             const totalAdjustments = (Number(returnExtraHoursFee) || 0) + (Number(returnDamageFee) || 0);
             const finalTotalToSettle = pendingBalance + totalAdjustments;
 
@@ -2897,6 +2893,7 @@ export default function AdminRentalsPage() {
                     <span>Pagos ya registrados:</span>
                     <span className="font-mono font-bold text-emerald-400">Bs. {totalPaid}</span>
                   </div>
+                  {methodSummary.refunds > 0 && <div className="flex justify-between items-center text-white/60"><span>Reembolsos:</span><span>Bs. {methodSummary.refunds.toFixed(2)}</span></div>}
                   <div className="flex justify-between items-center text-white/80 border-t border-white/10 pt-1.5 font-bold">
                     <span>Saldo pendiente base:</span>
                     <span className="font-mono text-brand-yellow">Bs. {pendingBalance}</span>
@@ -3070,7 +3067,7 @@ export default function AdminRentalsPage() {
                 <p>Reembolsado <strong>Bs. {refundedTotal.toFixed(2)}</strong></p><p>Corregido <strong>Bs. {correctedTotal.toFixed(2)}</strong></p>
                 <p>Efectivo neto <strong>Bs. {(grossReceipts - refundedTotal).toFixed(2)}</strong></p>
                 <p>Ingreso neto reconocido <strong>Bs. {(grossReceipts - refundedTotal - correctedTotal).toFixed(2)}</strong></p>
-                <p>Pendiente <strong>Bs. {Math.max(0, group.total - grossReceipts).toFixed(2)}</strong></p>
+                <p>Pendiente <strong>Bs. {rentalContractualBalance(group.total, methodSummary).toFixed(2)}</strong></p>
                 <p className="col-span-2 break-words">Métodos de cobro: <strong>{paymentMethodsFor(group).label}</strong></p>
                 {methodSummary.legacyUnspecified && <p className="col-span-2 text-amber-200">El registro histórico no identifica el método de pago.</p>}
               </div>
@@ -3093,7 +3090,7 @@ export default function AdminRentalsPage() {
           {freeTimeReceiptGroup && (() => {
             const group = freeTimeReceiptGroup;
             const methodSummary = paymentMethodsFor(group).summary;
-            const paid = methodSummary.hasLedger ? methodSummary.netReceipts : group.items.reduce((sum, row) => sum + (Number(row.amountPaid) || 0), 0);
+            const paid = methodSummary.grossReceipts;
             const hasOpenUnits = group.items.some(row => row.freeTimeState === 'active');
             const hasExcess = group.items.some(row => row.freeTimePricing?.status === 'excess_review');
             const hasMissingRate = group.items.some(row => row.freeTimeState === 'closed' && row.freeTimePricing?.status === 'rate_unavailable');
@@ -3116,7 +3113,8 @@ export default function AdminRentalsPage() {
               <div className="space-y-1 rounded-xl border border-white/10 bg-black/30 p-4 text-sm">
                 <p className="flex justify-between"><span>Total liquidado</span><strong>Bs. {group.total.toFixed(2)}</strong></p>
                 <p className="flex justify-between"><span>Pagos registrados</span><strong>Bs. {paid.toFixed(2)}</strong></p>
-                <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {Math.max(0, group.total - paid).toFixed(2)}</strong></p>
+                {methodSummary.refunds > 0 && <p className="flex justify-between"><span>Reembolsos</span><strong>Bs. {methodSummary.refunds.toFixed(2)}</strong></p>}
+                <p className="flex justify-between"><span>Saldo conocido</span><strong>Bs. {rentalContractualBalance(group.total, methodSummary).toFixed(2)}</strong></p>
                 <p className="break-words text-xs text-white/65">Métodos: {paymentMethodsFor(group).label}</p>
                 {hasOpenUnits && <p role="status" className="text-xs text-amber-200">Quedan bicicletas en curso. El importe liquidado es parcial.</p>}
                 {hasExcess && <p role="status" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-xs font-bold text-amber-200">Tiempo superior a 8 horas: el exceso queda pendiente de revisión; el importe conocido no cierra el saldo total.</p>}

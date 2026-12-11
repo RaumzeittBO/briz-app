@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { filterRentalMoneyByStore, formatElapsedHms, summarizeRentalMoney, summarizeRentalPaymentMethods, summarizeRentalReceiptsByMethod, summarizeSalesByMethod } from '../src/lib/rentalReportMoney';
+import { filterRentalMoneyByStore, formatElapsedHms, rentalContractualBalance, summarizeRentalMoney, summarizeRentalPaymentMethods, summarizeRentalReceiptsByMethod, summarizeSalesByMethod } from '../src/lib/rentalReportMoney';
 
 const rows = [
   { id: 'future-paid', reservationCode: 'future', date: '2026-10-22', createdAt: '2026-10-21T10:00:00.000Z', paidAt: '2026-10-21T14:00:00.000Z', total: 120, amountPaid: 120, paymentStatus: 'paid', status: 'confirmed' },
@@ -84,6 +84,8 @@ const methodSummary = summarizeRentalPaymentMethods(ledgerRows.slice(0, 1), [
 ]);
 assert.deepEqual(methodSummary.byMethod, { Efectivo: 15, QR: 60, Transferencia: 0, 'Sin especificar': 0 });
 assert.equal(methodSummary.netReceipts, 75, 'Refunds reduce the method they reference while corrections remain accounting-only.');
+assert.equal(rentalContractualBalance(100, methodSummary), 0, 'Refunds and corrections do not recreate debt after full payment.');
+assert.equal(rentalContractualBalance(125, methodSummary), 25, 'Outstanding contractual debt is based on gross receipts.');
 assert.equal(methodSummary.corrections, 5);
 assert.equal(summarizeRentalPaymentMethods([{ id: 'old', reservationCode: 'old', total: 20, paymentStatus: 'paid' }], []).byMethod['Sin especificar'], 20);
 assert.equal(summarizeRentalPaymentMethods([{ id: 'open', reservationCode: 'open', total: 20, paymentStatus: 'unpaid' }], []).netReceipts, 0);
